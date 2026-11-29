@@ -1,6 +1,6 @@
 [package]
 name = "markup-app"
-version = "0.7.0"
+version = "0.7.1"
 description = "Markup: an open-source HTML/CSS design canvas"
 authors = ["Markup contributors"]
 license = ""
