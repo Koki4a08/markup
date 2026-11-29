@@ -22,7 +22,29 @@ type PdfQuality = NonNullable<ExportSetting['pdfQuality']>;
 type PdfResampling = NonNullable<ExportSetting['pdfResampling']>;
 
 /** Undo the canvas placement so the node renders at its own origin. */
-const NEUTRAL = { translate: 'none', margin: '0', left: '0', top: '0', position: 'relative' } as const;
+// Root transforms place/scale the layer on the canvas. The export viewport uses its
+// untransformed layout size, so retaining them would shift or clip the PNG.
+// Descendant transforms remain part of the design.
+// The clone copies every computed property, logical insets included; Chrome lets those
+// (inset-inline-start/inset-block-start, the canvas position) win over left/top, which moved
+// far-placed artboards out of the image. Reset both forms.
+const NEUTRAL = {
+  transform: 'none',
+  translate: 'none',
+  rotate: 'none',
+  scale: 'none',
+  margin: '0',
+  inset: '0 auto auto 0',
+  insetInlineStart: '0',
+  insetBlockStart: '0',
+  insetInlineEnd: 'auto',
+  insetBlockEnd: 'auto',
+  left: '0',
+  top: '0',
+  right: 'auto',
+  bottom: 'auto',
+  position: 'relative',
+} as const;
 const PDF_JPEG_QUALITY: Record<PdfQuality, number> = { low: 0.6, medium: 0.8, high: 0.95 };
 const RASTER: Record<string, { mimeType: string; quality?: number; opaque?: boolean }> = {
   png: { mimeType: 'image/png' },

@@ -78,6 +78,18 @@ describe('export tools', () => {
     expect(decode(sized.files[0]!.data)).toBe('image/webp:50x25');
   });
 
+  it('exports the full layout box without the root canvas transform', async () => {
+    const { doc, pageId, card, icon } = setup();
+    doc.updateStyles(human, [{ nodeIds: [card], styles: { transform: 'translate(-120px, -200px) scale(0.85)', rotate: '10deg', scale: '0.8' } }]);
+    doc.updateStyles(human, [{ nodeIds: [icon], styles: { transform: 'rotate(15deg)' } }]);
+    await runExportTool(doc, 'export', { nodes: { [card]: [] } }, { activePageId: pageId });
+    const { toCanvas } = await import('html-to-image');
+    const [el, options] = vi.mocked(toCanvas).mock.calls.at(-1)!;
+    expect(options).toMatchObject({ width: 200, height: 100, style: { transform: 'none', translate: 'none', rotate: 'none', scale: 'none' } });
+    expect((el as HTMLElement).querySelector<HTMLElement>(`[data-node-id="${icon}"]`)?.style.transform).toBe('rotate(15deg)');
+    expect(doc.requireNode(card).styles.transform).toBe('translate(-120px, -200px) scale(0.85)');
+  });
+
   it('avif is encoded from the canvas pixels', async () => {
     const { doc, pageId, card } = setup();
     const res = (await runExportTool(doc, 'export', { nodes: { [card]: [{ format: 'avif', scale: '1x' }] } }, { activePageId: pageId })) as Files;
