@@ -203,28 +203,26 @@ export async function preparePage(doc: Document, roots: Element[], opts: Prepare
       let y = 0;
       const began = Date.now();
       win.scrollTo({ left: 0, top: 0, behavior });
-      await sleep(120, signal);
-      // Step down a viewport at a time, pausing so lazy loaders and scroll reveals fire, until the bottom
-      // stops moving (pages that grow while scrolled get their new content too). Each step waits for the
-      // images it brought on screen and a short network lull; past the time budget it only pauses.
-      for (let guard = 0; guard < 80 && !signal?.aborted; guard++) {
-        const max = Math.max(0, scroller.scrollHeight - win.innerHeight);
-        scroll(max ? y / max : 1);
-        if (y >= max) break;
-        y = Math.min(max, y + step);
-        win.scrollTo({ left: 0, top: y, behavior });
-        await sleep(160, signal);
+      // Record the first viewport too: virtualized components can disappear after one scroll.
+      for (let guard = 0; guard <= 80 && !signal?.aborted; guard++) {
+        await frames(win);
         const inBudget = Date.now() - began < SCROLL_BUDGET_MS;
-        if (inBudget) {
-          await Promise.all([networkQuiet(net, 200, 800, signal), viewportImagesLoaded(roots, win, 1500, signal)]);
-        }
+        await Promise.all([
+          inBudget ? networkQuiet(net, 200, 800, signal) : sleep(160, signal),
+          inBudget ? viewportImagesLoaded(roots, win, 1500, signal) : undefined,
+          opts.recorder?.settled(350, inBudget ? 1500 : 600, signal),
+        ]);
         if (opts.recorder && !signal?.aborted) {
           // Content mounted for this screen (demos, rows) settles, then is recorded while it is on screen.
-          await opts.recorder.settled(350, inBudget ? 1500 : 600, signal);
           await opts.recorder.recordCanvases();
           await opts.recorder.recordClips(roots, signal);
           await opts.recorder.recordMounted();
         }
+        const max = Math.max(0, scroller.scrollHeight - win.innerHeight);
+        scroll(max ? y / max : 1);
+        if (y >= max || guard === 80 || signal?.aborted) break;
+        y = Math.min(max, y + step);
+        win.scrollTo({ left: 0, top: y, behavior });
       }
       scroll(1);
       win.scrollTo({ left: start.x, top: start.y, behavior });

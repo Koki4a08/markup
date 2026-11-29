@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Markup Snapshot",
-  "version": "0.1.0",
+  "version": "0.7.0.2",
   "description": "Pick any element on a web page and copy it into Markup as editable layers.",
   "permissions": ["activeTab", "scripting", "clipboardWrite"],
   "host_permissions": ["<all_urls>"],

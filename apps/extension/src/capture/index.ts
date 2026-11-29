@@ -1,3 +1,4 @@
+import { compactPinnedSpacers } from './pinnedTracks';
 import type { CaptureMode, CaptureTargets } from '../picker/picker';
 import { browserEnv, type CaptureEnv } from './env';
 import { escAttr, FONTS_ATTR, SNAPSHOT_ATTR } from './dom';
@@ -26,7 +27,14 @@ export async function captureAndCopy(
   const plain = `${meta.title}\n${meta.url}`;
   const read = mode === 'simplified' ? capture : captureExact;
   const html = (opts.prepare ? opts.prepare() : Promise.resolve())
-    .then(() => read(targets, env ?? browserEnv(), meta))
+    .then(async () => {
+      const restore = targets === 'page' ? compactPinnedSpacers(document) : undefined;
+      try {
+        return await read(targets, env ?? browserEnv(), meta);
+      } finally {
+        restore?.();
+      }
+    })
     .then((h) => withFonts(h, targets, opts.onFontProgress));
   const htmlBlob = html.then((h) => new Blob([h], { type: 'text/html' }));
   htmlBlob.catch(() => {}); // Rejections surface through `html` below.

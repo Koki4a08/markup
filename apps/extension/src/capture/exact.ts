@@ -74,7 +74,7 @@ const BOX_PROPS = [
 const INHERITED = [
   'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-feature-settings', 'font-variation-settings',
   'font-variant-numeric', '-webkit-font-smoothing', 'line-height', 'letter-spacing', 'word-spacing', 'text-align', 'text-transform',
-  'text-indent', 'text-shadow', 'white-space', 'word-break', 'overflow-wrap', 'visibility', 'list-style-type', 'list-style-position',
+  'writing-mode', 'text-orientation', 'text-wrap-style', 'direction', 'text-indent', 'text-shadow', 'white-space', 'word-break', 'overflow-wrap', 'visibility', 'list-style-type', 'list-style-position',
   'border-collapse', 'border-spacing',
   // Gradient and outlined text (background-clip: text with a transparent fill, stroked headlines).
   '-webkit-text-fill-color', '-webkit-text-stroke-width', '-webkit-text-stroke-color', 'paint-order',
@@ -194,8 +194,9 @@ class Exact {
         if (v) out.set(dim, v);
       }
     }
+    const revealed = el && Number(get(cs, 'opacity')) < 0.95 ? this.env.revealed?.(el) : undefined;
     for (const p of BOX_PROPS) {
-      const v = get(cs, p);
+      const v = revealed && (p === 'opacity' || p === 'transform' || p === 'filter') ? revealed[p] : get(cs, p);
       if (!v || v === this.initial(p)) continue;
       if ((p === 'filter' || p === 'clip-path') && /url\(/i.test(v)) {
         // An SVG filter or clip path: copied along with the capture, else left out.
@@ -491,6 +492,16 @@ class Exact {
     const only = items.length === 1 && 'run' in items[0]! ? items[0].run : null;
     const leaf = !!only && hasText(only) && pseudos.every((p) => !p || p.inline);
     const styles = await this.boxStyles(el, cs, parent);
+    // Bordered labels often size themselves to the text. A destination paragraph's
+    // font defaults or a fractional width difference can otherwise introduce a line break.
+    if (leaf && el.childNodes.length === 1 && isText(el.firstChild!) && SIDES.some(side => styles.has(`border-${side}-width`))) {
+      this.inherited(cs, null, styles);
+      if (get(cs, 'white-space') === 'normal') {
+        const range = el.ownerDocument.createRange();
+        range.selectNodeContents(el);
+        if (range.getClientRects?.().length === 1) styles.set('white-space', 'nowrap');
+      }
+    }
     if (leaf && el.localName === 'button') centerContent(styles);
     const style = placed(styles, place);
     if (leaf) {

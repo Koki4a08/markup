@@ -31,6 +31,7 @@ export interface CaptureEnv {
    * canvases clear their buffer after every frame and many pages stop drawing off screen, so a readback at
    * capture time is often blank.
    */
+  revealed?(el: Element): { opacity: string; transform: string; filter: string } | undefined;
   canvasFrame?(el: HTMLCanvasElement): string | null;
   /**
    * Subtrees the page mounted only while they were in view and has since removed again (lazy demos, virtualised

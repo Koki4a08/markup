@@ -27,6 +27,8 @@ export class PassRecorder {
   private readonly seenAnimations = new WeakSet<Animation>();
   /** The inline style each element had before the page first changed it during the pass, and when it changed. */
   private readonly styleChanges = new Map<Element, { before: string; first: number; last: number }>();
+  private readonly seenInView = new WeakSet<Element>();
+  private readonly revealed = new WeakMap<Element, { opacity: string; transform: string; filter: string }>();
   private sampling = false;
   private readonly clips = new WeakMap<Element, string>();
   private readonly clipTried = new WeakSet<Element>();
@@ -135,6 +137,7 @@ export class PassRecorder {
   withRecording(env: CaptureEnv): CaptureEnv {
     return {
       ...env,
+      revealed: (el) => this.revealed.get(el),
       canvasFrame: this.canvasFrame,
       mountedSnapshots: this.mountedSnapshots,
       motionClip: this.motionClip,
@@ -180,6 +183,16 @@ export class PassRecorder {
   async recordMounted(): Promise<void> {
     if (!this.serialize) return;
     const win = this.doc.defaultView!;
+    // Scroll-driven reveals can become transparent again when the page returns to the top.
+    for (const el of this.styleChanges.keys()) {
+      if (!el.isConnected) continue;
+      if (inView(el, win)) this.seenInView.add(el);
+      if (!this.seenInView.has(el)) continue;
+      const css = win.getComputedStyle(el);
+      if (Number(css.opacity) >= 0.95 && css.visibility === 'visible') {
+        this.revealed.set(el, { opacity: css.opacity, transform: css.transform, filter: css.filter });
+      }
+    }
     const live = new Set<Element>();
     for (const el of this.added) {
       // A removed element can never be recorded again (its snapshot, if any, is already kept).
@@ -188,7 +201,7 @@ export class PassRecorder {
         continue;
       }
       const r = el.getBoundingClientRect();
-      if (r.width >= 40 && r.height >= 40 && inView(el, win)) live.add(el);
+      if (r.width > 0 && r.height > 0 && inView(el, win)) live.add(el);
     }
     // Outermost only: no ancestor is itself in the set (an ancestor walk, not a pairwise contains()).
     const outer = [...live].filter((el) => {
