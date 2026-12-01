@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, controlOwnsKey, isTyping } from '../canvas/Canvas';
 import { measureNode, unionRects, type Rect } from '../canvas/geometry';
 import { useCanvasGestures, type DrawDraft } from '../canvas/gestures';
@@ -16,18 +17,23 @@ import { icons } from '../panels/icons';
 import { RightPanel } from '../panels/RightPanel';
 import { captureThumbnail, createDomTools } from '../bridge/domTools';
 import { LayersPanel } from '../panels/LayersPanel';
+import { AgentCard, EditorActions } from './EditorActions';
 import { NoSelection } from '../panels/NoSelection';
-import { PanelTop } from '../panels/PanelTop';
 import { SelectionProvider, useSelection } from '../canvas/selection';
 import { useDoc } from '../store/DocProvider';
 import { usePages } from '../store/hooks';
 import { CopyMenu, type CopyMenuState } from '../export/CopyMenu';
 import { sanitizeText } from '../canvas/NodeView';
 import { pasteIntoDoc } from '../clipboard/paste';
+import type { ContentMatch } from '../workspace/searchContents';
 import { useWorkspace } from '../workspace/WorkspaceProvider';
+import { reduceMotion } from '../ui/preferences';
 import { PanelResizer, usePanelWidths } from '../ui/PanelResizer';
 import { UpdateNotice } from '../desktop/UpdateNotice';
 import { keepEditingAcrossWindowBlur } from '../ui/windowFocus';
+import { TEXT_EDIT_CHROME, TextFormatBar, type TextEditSession } from './TextFormatBar';
+import { TemplatesButton } from '../panels/templates/TemplatesPanel';
+import { insertTemplateNodes, type Template } from '../panels/templates/templates';
 
 /** Viewport and selection of one tab, kept by the workspace across tab switches. */
 interface TabView {
@@ -41,26 +47,32 @@ function useTabView(): TabView {
   return useMemo(() => workspace.tabState<TabView>(doc.fileId, 'view', () => ({ viewport: { x: 80, y: 80, zoom: 0.5 }, selection: [] })), [workspace, doc]);
 }
 
-export function Editor() {
+interface EditorProps {
+  titleActions?: HTMLElement | null;
+  searchTarget?: ContentMatch | null;
+  onSearchRevealed?(): void;
+  onSettings?(): void;
+}
+
+export function Editor(props: EditorProps) {
   const view = useTabView();
   return (
     <SelectionProvider initial={view.selection}>
-      <EditorShell view={view} />
+      <EditorShell {...props} view={view} />
     </SelectionProvider>
   );
 }
 
-/** Rail order and dividers: select and navigate | draw | annotate. */
-const RAIL_ORDER: Tool[] = ['move', 'hand', 'frame', 'rect', 'text', 'comment'];
-const RAIL_TOOLS = RAIL_ORDER.map((id) => TOOLS.find((t) => t.id === id)!);
+/** Dock order and dividers: select and navigate | draw | annotate. */
+const DOCK_ORDER: Tool[] = ['move', 'hand', 'frame', 'rect', 'text', 'comment'];
+const DOCK_TOOLS = DOCK_ORDER.map((id) => TOOLS.find((t) => t.id === id)!);
 const TOOL_GROUP_ENDS = new Set<Tool>(['hand', 'text']);
-const RAIL_WIDTH = 44;
 /** How long zoom commands take to glide to their view. */
 const GLIDE_MS = 320;
 
 const CURSORS: Record<Tool, string> = { move: 'default', frame: 'crosshair', rect: 'crosshair', text: 'text', hand: 'grab', comment: 'crosshair' };
 
-function EditorShell({ view }: { view: TabView }) {
+function EditorShell({ view, titleActions, searchTarget, onSearchRevealed, onSettings }: EditorProps & { view: TabView }) {
   const { doc, actor, undo } = useDoc();
   const pages = usePages();
   const selection = useSelection();
@@ -95,6 +107,12 @@ function EditorShell({ view }: { view: TabView }) {
   const [toast, setToast] = useState('');
   const [widths, setWidths] = usePanelWidths();
   const shownPageId = page?.id ?? activePageId;
+  useLayoutEffect(() => {
+    if (!searchTarget) return;
+    setActivePageId(searchTarget.pageId);
+    selection.set(searchTarget.nodeId && doc.getNode(searchTarget.nodeId) ? [searchTarget.nodeId] : []);
+    onSearchRevealed?.();
+  }, [doc, searchTarget, selection.set, onSearchRevealed]);
   // Agents read the page the tab shows; the workspace remembers it per tab.
   useEffect(() => workspace.setActivePage(doc.fileId, shownPageId), [workspace, doc, shownPageId]);
   const rootRef = useRef(rootId);
@@ -139,7 +157,7 @@ function EditorShell({ view }: { view: TabView }) {
       const from = viewport.get();
       // Repeated presses step on from where the last glide is heading, not from a frame in between.
       const to = next(current ? current.to : from);
-      if (typeof requestAnimationFrame !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      if (typeof requestAnimationFrame !== 'function' || reduceMotion()) {
         viewport.set(to);
         return;
       }
@@ -176,6 +194,7 @@ function EditorShell({ view }: { view: TabView }) {
     if (box) glideTo(() => fitRect(box, canvas.getBoundingClientRect()));
   }, [doc, rootId, selection.get, viewport, glideTo]);
 
+  const [textEdit, setTextEdit] = useState<TextEditSession | null>(null);
   const startTextEdit = useCallback(
     (id: string) => {
       const el = canvasRef.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
@@ -183,16 +202,26 @@ function EditorShell({ view }: { view: TabView }) {
       el.contentEditable = 'true';
       el.focus();
       document.getSelection()?.selectAllChildren(el);
+      const session: TextEditSession = { id, el, hold: false, range: null };
       const finish = (commit: boolean) => {
         el.removeEventListener('blur', onBlur);
         el.removeEventListener('keydown', onKey);
+        window.removeEventListener('pointerdown', onOutside, true);
         el.contentEditable = 'false';
+        setTextEdit((cur) => (cur === session ? null : cur));
         const html = sanitizeText(el.innerHTML);
         if (commit && html !== doc.getNode(id)?.text) doc.setText(actor, [{ nodeId: id, html }]);
         else el.innerHTML = sanitizeText(doc.getNode(id)?.text ?? '');
       };
-      // Switching to another app keeps the edit open; only a blur inside the app commits it.
-      const onBlur = () => keepEditingAcrossWindowBlur(el) || finish(true);
+      // Switching to another app keeps the edit open; only a blur inside the app commits it. The format bar's
+      // colour picker takes focus while it is open (session.hold), and the edit stays open then too.
+      const onBlur = () => session.hold || keepEditingAcrossWindowBlur(el) || finish(true);
+      // A press anywhere else ends the edit, also while focus sits in the colour picker (the text had no blur then).
+      const onOutside = (e: PointerEvent) => {
+        const t = e.target as Element | null;
+        if (t && (el.contains(t) || t.closest(TEXT_EDIT_CHROME))) return;
+        finish(true);
+      };
       const onKey = (e: KeyboardEvent) => {
         e.stopPropagation();
         if (e.key === 'Escape') {
@@ -202,6 +231,8 @@ function EditorShell({ view }: { view: TabView }) {
       };
       el.addEventListener('blur', onBlur);
       el.addEventListener('keydown', onKey);
+      window.addEventListener('pointerdown', onOutside, true);
+      setTextEdit(session);
     },
     [doc, actor],
   );
@@ -313,6 +344,16 @@ function EditorShell({ view }: { view: TabView }) {
     };
   }, [doc, actor, selection, rootId, viewport]);
 
+  /** A template from the rail's library: into the selected frame, else as its own layer in the middle of the view. */
+  const insertTemplate = useCallback(
+    (template: Template) => {
+      const ids = insertTemplateNodes(doc, actor, template, { selection: selection.get(), rootId, center: viewportCenter() });
+      if (ids.length) selection.set(ids);
+      setTool('move');
+    },
+    [doc, actor, selection, rootId, viewportCenter],
+  );
+
   const placeComment = useCallback(
     (at: { nodeId: string | null; x: number; y: number }) => {
       setThreadId(null);
@@ -371,7 +412,6 @@ function EditorShell({ view }: { view: TabView }) {
   );
   const leftResizer = useMemo(() => <PanelResizer side="left" width={widths.left} onWidth={(left) => setWidths((w) => ({ ...w, left }))} />, [widths.left, setWidths]);
   const rightResizer = useMemo(() => <PanelResizer side="right" width={widths.right} onWidth={(right) => setWidths((w) => ({ ...w, right }))} />, [widths.right, setWidths]);
-  const panelTop = useMemo(() => <PanelTop bridgeStatus={bridgeStatus} viewport={viewport} onZoom={(command) => runCommand(command, ctx)} />, [bridgeStatus, viewport, ctx]);
   const noSelection = useMemo(() => (rootId ? <NoSelection pageRootId={rootId} /> : null), [rootId]);
 
   const createComment = (d: Draft, body: string) => {
@@ -385,7 +425,8 @@ function EditorShell({ view }: { view: TabView }) {
 
   return (
     <div className="editor">
-      <main className="workspace" style={{ gridTemplateColumns: `${widths.left}px ${RAIL_WIDTH}px minmax(0, 1fr) ${widths.right}px` }}>
+      {titleActions && createPortal(<EditorActions bridgeStatus={bridgeStatus} viewport={viewport} onZoom={(command) => runCommand(command, ctx)} />, titleActions)}
+      <main className="workspace" style={{ gridTemplateColumns: `${widths.left}px minmax(0, 1fr) ${widths.right}px` }}>
         <LayersPanel
           activePageId={page.id}
           onPage={changePage}
@@ -395,26 +436,9 @@ function EditorShell({ view }: { view: TabView }) {
           onContextMenu={setCopyMenu}
           resizer={leftResizer}
           onNotify={setToast}
+          onSettings={onSettings}
         />
-        <div className="tool-rail" role="toolbar" aria-label="Tools" aria-orientation="vertical">
-          {RAIL_TOOLS.map((t) => (
-            <Fragment key={t.id}>
-              <button
-                className={`tool-button ${tool === t.id ? 'is-active' : ''}`}
-                aria-pressed={tool === t.id}
-                aria-label={`${t.label} (${t.shortcut})`}
-                aria-keyshortcuts={t.shortcut}
-                data-tip={t.label}
-                data-tip-key={t.shortcut}
-                data-tip-side="right"
-                onClick={() => setTool(t.id)}
-              >
-                {icons[t.id]}
-              </button>
-              {TOOL_GROUP_ENDS.has(t.id) && <span className="tool-rail-sep" aria-hidden />}
-            </Fragment>
-          ))}
-        </div>
+        <div className="canvas-cell">
         <Canvas
           containerRef={canvasRef}
           rootId={rootId}
@@ -448,9 +472,32 @@ function EditorShell({ view }: { view: TabView }) {
             </>
           }
         />
-        <RightPanel comments={commentsProps} resizer={rightResizer} pageRootId={rootId} top={panelTop} noSelection={noSelection} />
+        <div className="tool-dock" role="toolbar" aria-label="Tools" onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
+          {DOCK_TOOLS.map((t) => (
+            <Fragment key={t.id}>
+              <button
+                className={`tool-button ${tool === t.id ? 'is-active' : ''}`}
+                aria-pressed={tool === t.id}
+                aria-label={`${t.label} (${t.shortcut})`}
+                aria-keyshortcuts={t.shortcut}
+                data-tip={t.label}
+                data-tip-key={t.shortcut}
+                data-tip-side="top"
+                onClick={() => setTool(t.id)}
+              >
+                {icons[t.id]}
+              </button>
+              {TOOL_GROUP_ENDS.has(t.id) && <span className="tool-dock-sep" aria-hidden />}
+            </Fragment>
+          ))}
+          <span className="tool-dock-sep" aria-hidden />
+          <TemplatesButton onInsert={insertTemplate} />
+        </div>
+        </div>
+        <RightPanel comments={commentsProps} resizer={rightResizer} pageRootId={rootId} footer={<AgentCard bridgeStatus={bridgeStatus} offerConnection={!selection.ids.length} />} noSelection={noSelection} />
         <UpdateNotice />
       </main>
+      {textEdit && <TextFormatBar key={textEdit.id} session={textEdit} />}
       {copyMenu && <CopyMenu at={copyMenu} onClose={() => setCopyMenu(null)} onPick={(command) => runCommand(command, ctx)} />}
       {toast && (
         <div className="toast" role="status">

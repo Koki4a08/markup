@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { MarkupDoc } from '@markup/doc';
 import { measureElement, parsePxValue, sameRect, type Rect } from './geometry';
 import { useDocTick } from './SelectionOverlay';
@@ -43,7 +43,9 @@ export function Canvas({ rootId, viewport: viewportStore, overlay, onPointerDown
   const dragTick = useTick(dragStore);
   const artboards = useChildren(rootId);
   const working = useWorking();
-  const rects = useArtboardRects(artboards, ref, viewportStore, dragTick);
+  const workingIds = useMemo(() => Object.keys(working), [working]);
+  const measuredIds = useMemo(() => [...new Set([...artboards, ...workingIds])], [artboards, workingIds]);
+  const rects = useArtboardRects(measuredIds, ref, viewportStore, dragTick);
   useFontLoading(rootId);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const panning = useRef<{ x: number; y: number } | null>(null);
@@ -135,7 +137,9 @@ export function Canvas({ rootId, viewport: viewportStore, overlay, onPointerDown
         ))}
       </div>
       <div className="canvas-agent-fx" aria-hidden>
-        {artboards.map((id) => (working[id] ? <AgentSweep key={id} id={id} viewport={viewport} rect={rects.get(id) ?? null} /> : null))}
+        {workingIds.map((id) => (
+          <AgentHighlight key={id} id={id} viewport={viewport} rect={rects.get(id) ?? null} agentName={working[id]!.name} showLabel={!artboards.includes(id)} />
+        ))}
       </div>
       <div className="canvas-labels">
         {artboards.map((id) => (
@@ -260,20 +264,19 @@ function ArtboardBackdrop({ id, viewport, rect }: { id: string; viewport: Viewpo
   );
 }
 
-/**
- * Soft light band that drifts across an artboard every few seconds while an agent edits it. Drawn above
- * the world in screen space (pointer-events off), so it never touches the design DOM or exports.
- */
-function AgentSweep({ id, viewport, rect }: { id: string; viewport: Viewport; rect: Rect | null }) {
+/** Drawn above the world without changing design content or intercepting pointer events. */
+function AgentHighlight({ id, viewport, rect, agentName, showLabel }: { id: string; viewport: Viewport; rect: Rect | null; agentName: string; showLabel: boolean }) {
   const node = useNode(id);
   if (!node || node.hidden || !rect?.width || !rect.height) return null;
   const p = worldToScreen(viewport, rect);
   const radius = parsePxValue(node.styles.borderRadius) * viewport.zoom;
   return (
     <div
-      className="agent-sweep"
+      className="agent-highlight"
       style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: rect.width * viewport.zoom, height: rect.height * viewport.zoom, borderRadius: radius || undefined }}
-    />
+    >
+      {showLabel && <span className="agent-highlight-label">{agentName} · {node.name}</span>}
+    </div>
   );
 }
 

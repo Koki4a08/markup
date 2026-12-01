@@ -12,7 +12,8 @@ export function UpdateNotice() {
   const live = useUpdater();
   const whatsNew = useWhatsNew();
   // An offer of a newer version wins; "What's new" for the installed one waits behind it.
-  if (!live || !live.shown) return whatsNew.status === 'shown' ? <WhatsNew version={whatsNew.version} changes={whatsNew.changes} /> : null;
+  if (!live || !live.shown)
+    return whatsNew.status === 'shown' ? <WhatsNew version={whatsNew.version} since={whatsNew.since} changes={whatsNew.changes} /> : null;
   const { updater, state } = live;
   return (
     <section className={`update-notice is-${state.status}`} role="status" aria-live="polite" aria-label="App update">
@@ -114,15 +115,19 @@ function Body({ state, onInstall, onSnooze }: { state: UpdateState; onInstall():
   }
 }
 
-/** Shown once after Markup opens on a newer version, until closed or the changelog is opened. */
-function WhatsNew({ version, changes }: { version: string; changes: { kind: ChangeKind; text: string }[] | null }) {
+/**
+ * Shown once after Markup opens on a newer version, until closed or the changelog is opened. It covers
+ * every release after `since` (the version the user had), so skipped releases are not lost.
+ */
+function WhatsNew({ version, since, changes }: { version: string; since: string | null; changes: { kind: ChangeKind; text: string }[] | null }) {
+  const scope = since ? 'since your last update' : 'in this version';
   return (
     <section className="update-notice is-whats-new" role="status" aria-live="polite" aria-label="What's new">
       <div className="update-notice-head">
         <span className="update-notice-icon">{icons.whatsNew}</span>
         <div className="update-notice-text">
           <strong>Markup {version} is installed</strong>
-          <span>{changes ? 'Here is what changed.' : 'See what changed in this version.'}</span>
+          <span>{changes ? `Here is what changed ${scope}.` : `See what changed ${scope}.`}</span>
         </div>
         <button className="icon-button update-notice-close" aria-label="Close" data-tip="Close" onClick={dismissWhatsNew}>
           {icons.dismiss}

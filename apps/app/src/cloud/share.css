@@ -1,11 +1,4 @@
-/* Share: the button in the top of the right panel and its menu of view-only links. */
-
-.panel-top-actions {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-}
+/* Title bar sharing and its view-only links menu. */
 
 .share-button {
   display: inline-flex;

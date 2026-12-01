@@ -5,7 +5,8 @@ import { inTauri } from '../export/clipboard';
  * "What's new" after an update: the first time Markup opens on a newer version, a card names the
  * version, lists its top changes from the website's changelog, and links to the full entry at
  * markup.here/changelog/#v<version>. The card stays (across restarts) until the user closes it or
- * opens the changelog. A fresh install shows nothing.
+ * opens the changelog. A fresh install shows nothing. A user who skipped releases (an older version
+ * replaced by an installer from the site) sees changes from every release since the one they had.
  *
  * The changelog lives in markup-website/src/content/changelog.ts and is served as /changelog.json.
  */
@@ -18,8 +19,12 @@ export const changelogUrl = (version: string) => `${SITE_URL}/changelog/#v${vers
 
 const LAST_VERSION_KEY = 'markup:last-version';
 const PENDING_KEY = 'markup:whats-new';
+/** The version the user had before the owed card's update, so skipped releases are covered too. */
+const SINCE_KEY = 'markup:whats-new-since';
 /** Written by every version that ran before this card existed (0.3.0 and older), so they count as upgrades. */
 const EARLIER_RUN_KEYS = ['markup:tabs', 'markup:last'];
+/** What a user of a version without this card is treated as coming from. */
+const LAST_VERSION_WITHOUT_CARD = '0.3.0';
 
 export type ChangeKind = 'new' | 'improved' | 'fixed';
 export interface Change {
@@ -27,9 +32,15 @@ export interface Change {
   text: string;
 }
 
+export interface PendingWhatsNew {
+  version: string;
+  /** The version the user updated from, or null when unknown (only this version's changes are shown). */
+  since: string | null;
+}
+
 export type WhatsNewState =
   | { status: 'hidden' }
-  | { status: 'shown'; version: string; changes: Change[] | null };
+  | { status: 'shown'; version: string; since: string | null; changes: Change[] | null };
 
 /** Compares dotted numeric versions ("0.10.0" > "0.9.2"). Pre-release suffixes are ignored. */
 export function compareVersions(a: string, b: string): number {
@@ -61,27 +72,51 @@ function write(key: string, value: string | null): void {
 }
 
 /**
- * Records that `current` is running and returns the version whose "What's new" card is still owed,
- * or null. Upgrades leave a card pending until it is dismissed; a fresh install or a downgrade does not.
+ * Records that `current` is running and returns the "What's new" card still owed, or null.
+ * Upgrades leave a card pending until it is dismissed; a fresh install or a downgrade does not.
+ * The card remembers the version the user came from, so jumping several versions (an installer
+ * downloaded from the site, or updates left undismissed) covers every release in between.
  */
-export function takePendingVersion(current: string): string | null {
+export function takePendingVersion(current: string): PendingWhatsNew | null {
   const last = read(LAST_VERSION_KEY);
   const ranBefore = last !== null || EARLIER_RUN_KEYS.some((k) => read(k) !== null);
   const upgraded = last !== null ? compareVersions(current, last) > 0 : ranBefore;
   write(LAST_VERSION_KEY, current);
-  if (upgraded) write(PENDING_KEY, current);
-  return read(PENDING_KEY) === current ? current : null;
+  if (upgraded) {
+    // A card still owed for an earlier update keeps its starting point: nothing seen yet gets dropped.
+    const owed = read(PENDING_KEY);
+    // (A card owed by a build from before SINCE_KEY has no starting point: fall back to the last run.)
+    const since = (owed !== null ? read(SINCE_KEY) : null) ?? last ?? LAST_VERSION_WITHOUT_CARD;
+    write(PENDING_KEY, current);
+    write(SINCE_KEY, since);
+  }
+  if (read(PENDING_KEY) !== current) return null;
+  const since = read(SINCE_KEY);
+  return { version: current, since: since !== null && compareVersions(current, since) > 0 ? since : null };
 }
 
-/** The release's changes from the site's changelog, or null when it is unreachable or has no entry yet. */
-export async function fetchChanges(version: string, fetcher: typeof fetch = fetch): Promise<Change[] | null> {
+/**
+ * The changes from the site's changelog for `version` and every release after `since` up to it,
+ * or null when it is unreachable or has no entry yet. Over several releases, the list takes each
+ * release's top change first (newest release first), then each one's second, and so on, so the
+ * card's first three lines span the releases instead of only the latest one.
+ */
+export async function fetchChanges(version: string, since: string | null = null, fetcher: typeof fetch = fetch): Promise<Change[] | null> {
   try {
     const res = await fetcher(CHANGELOG_JSON, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
     if (!res.ok) return null;
     const data = (await res.json()) as { releases?: { version?: string; changes?: Change[] }[] };
-    const release = data.releases?.find((r) => r.version === version);
-    const changes = release?.changes?.filter((c) => typeof c?.text === 'string' && c.text.length > 0);
-    return changes?.length ? changes : null;
+    const inRange = (v: string) =>
+      since === null ? v === version : compareVersions(v, version) <= 0 && compareVersions(v, since) > 0;
+    const lists = (data.releases ?? [])
+      .filter((r): r is { version: string; changes?: Change[] } => typeof r?.version === 'string' && inRange(r.version))
+      .sort((a, b) => compareVersions(b.version, a.version))
+      .map((r) => (r.changes ?? []).filter((c) => typeof c?.text === 'string' && c.text.length > 0));
+    const changes: Change[] = [];
+    for (let i = 0; lists.some((l) => i < l.length); i++) {
+      for (const list of lists) if (list[i]) changes.push(list[i]!);
+    }
+    return changes.length ? changes : null;
   } catch {
     return null;
   }
@@ -95,16 +130,17 @@ const set = (next: WhatsNewState) => {
   listeners.forEach((l) => l());
 };
 
-/** Shows the card for `version` and fills in its changes once the changelog answers. */
-export async function showWhatsNew(version: string, fetcher?: typeof fetch): Promise<void> {
-  set({ status: 'shown', version, changes: null });
-  const changes = await fetchChanges(version, fetcher);
-  if (state.status === 'shown' && state.version === version && changes) set({ status: 'shown', version, changes });
+/** Shows the card for `version` (and the releases after `since`) and fills in the changes once the changelog answers. */
+export async function showWhatsNew(version: string, since: string | null = null, fetcher?: typeof fetch): Promise<void> {
+  set({ status: 'shown', version, since, changes: null });
+  const changes = await fetchChanges(version, since, fetcher);
+  if (state.status === 'shown' && state.version === version && changes) set({ status: 'shown', version, since, changes });
 }
 
 /** Closes the card for good (until the next update). */
 export function dismissWhatsNew(): void {
   write(PENDING_KEY, null);
+  write(SINCE_KEY, null);
   set({ status: 'hidden' });
 }
 
@@ -121,8 +157,8 @@ export function startWhatsNew(): void {
   void (async () => {
     try {
       const { getVersion } = await import('@tauri-apps/api/app');
-      const version = takePendingVersion(await getVersion());
-      if (version) await showWhatsNew(version);
+      const pending = takePendingVersion(await getVersion());
+      if (pending) await showWhatsNew(pending.version, pending.since);
     } catch {
       // No version from the shell: say nothing.
     }

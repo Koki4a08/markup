@@ -1,14 +1,13 @@
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { icons } from '../panels/icons';
 import { showSystemMenu, titleBarKind, WindowControls } from './WindowControls';
-import { SettingsMenu } from '../ui/SettingsMenu';
 import { useTabs, useWorkspace } from './WorkspaceProvider';
 
 /**
  * Top strip: the dashboard button, then one tab per open file. In the desktop shell it is also the
  * window's title bar: empty space drags the window, and it carries the window controls.
  */
-export function FileTabs({ dashboard, onDashboard, onTab, shortcut }: { dashboard: boolean; onDashboard(): void; onTab(): void; shortcut: string }) {
+export function FileTabs({ dashboard, onDashboard, onTab, shortcut, right }: { dashboard: boolean; onDashboard(): void; onTab(): void; shortcut: string; right?: ReactNode }) {
   const { workspace } = useWorkspace();
   const tabs = useTabs();
   const bar = titleBarKind();
@@ -88,7 +87,7 @@ export function FileTabs({ dashboard, onDashboard, onTab, shortcut }: { dashboar
         })}
       </div>
       <div className="title-bar-drag" data-tauri-drag-region={bar === 'none' ? undefined : true} />
-      <SettingsMenu />
+      {right}
       {bar === 'custom' && <WindowControls />}
     </nav>
   );

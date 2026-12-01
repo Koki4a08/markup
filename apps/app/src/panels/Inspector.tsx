@@ -5,6 +5,8 @@ import { common, MIXED, Section, SegmentedField, SelectField, type FieldValue } 
 import { ColorField, TextField } from './previewFields';
 import { BorderSection, FiltersSection, OutlineSection, ShadowSection } from './EffectSections';
 import { SelectionColors } from './SelectionColors';
+import { StylePresets } from './StylePresets';
+import { GradientField } from './GradientField';
 import { useSubtreeTheme } from './selectionTheme';
 import { useDoc } from '../store/DocProvider';
 import { useDeep, useNodes } from '../store/hooks';
@@ -195,6 +197,28 @@ export const Inspector = memo(function Inspector({ empty }: { empty?: ReactNode 
         <span className="inspector-kind">{single ? KIND[single.type] : 'Mixed'}</span>
       </header>
 
+      <Section title={artboard ? 'Artboard' : 'Size'} actions={artboard && (
+        <div className="device-presets">
+          {([
+            ['monitor', 'Desktop', '1440px', '1024px'],
+            ['tablet', 'Tablet', '768px', '1024px'],
+            ['mobile', 'Mobile', '390px', '844px'],
+          ] as const).map(([icon, name, width, height]) => (
+            <button type="button" className="icon-button" key={name} aria-label={`${name} preset`} data-tip={`${name} ${width.replace('px', '')}`} onClick={() => set({ width, height })}>{icons[icon]}</button>
+          ))}
+        </div>
+      )}>
+        <TextField label="W" unit="px" prefix="W" placeholder="Auto" value={value('width')} onCommit={(v) => setDim('width', v)} />
+        <TextField label="H" unit="px" prefix="H" placeholder="Auto" value={value('height')} onCommit={(v) => setDim('height', v)} />
+        {artboard && <>
+          <TextField label="X" unit="px" prefix="X" placeholder="0" value={value('left')} onCommit={(v) => set({ left: v || null })} />
+          <TextField label="Y" unit="px" prefix="Y" placeholder="0" value={value('top')} onCommit={(v) => set({ top: v || null })} />
+        </>}
+        {(['width', 'height'] as const).map((dim) => (
+          <SelectField key={dim} label={`${dim === 'width' ? 'Width' : 'Height'} sizing`} hideLabel value={sizing(dim)} options={artboard ? [['fixed', 'Fixed'], ['fit', 'Fit content']] : [['fixed', 'Fixed'], ['fill', 'Fill container'], ['fit', 'Fit content']]} onChange={(v) => setSizing(dim, v as Sizing)} />
+        ))}
+      </Section>
+
       {anyFrame && (
         <Section title="Layout">
           <SegmentedField
@@ -264,20 +288,16 @@ export const Inspector = memo(function Inspector({ empty }: { empty?: ReactNode 
         </Section>
       )}
 
-      <Section title="Size">
-        <TextField label="W" unit="px" prefix="W" placeholder="Auto" value={value('width')} onCommit={(v) => setDim('width', v)} />
-        <TextField label="H" unit="px" prefix="H" placeholder="Auto" value={value('height')} onCommit={(v) => setDim('height', v)} />
-        {(['width', 'height'] as const).map((dim) => (
-          <SelectField key={dim} label={`${dim === 'width' ? 'Width' : 'Height'} sizing`} hideLabel value={sizing(dim)} options={artboard ? [['fixed', 'Fixed'], ['fit', 'Fit content']] : [['fixed', 'Fixed'], ['fill', 'Fill container'], ['fit', 'Fit content']]} onChange={(v) => setSizing(dim, v as Sizing)} />
-        ))}
-      </Section>
 
       <Section title="Fill">
         <div className="fill-row is-wide">
           <ColorField label="Background" span={1} resolve={resolveColor} value={common(nodes.map(backgroundOf))} onCommit={(v) => set({ backgroundColor: v || null })} />
           <TextField label="Opacity" prefix={glyphs.opacity} step={0.01} value={value('opacity')} placeholder="1" onCommit={(v) => set({ opacity: v === '' ? null : Number(v) })} />
         </div>
+        {!allText && <GradientField value={common(nodes.map((n) => n.styles.backgroundImage))} onCommit={(v) => set({ backgroundImage: v || null })} />}
       </Section>
+
+      <StylePresets nodes={nodes} write={write} />
 
       {allText && (
         <Section title="Text" actions={<LocalFontsButton />}>

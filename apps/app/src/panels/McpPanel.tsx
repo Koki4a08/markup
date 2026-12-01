@@ -4,7 +4,6 @@ import { copyText, inTauri } from '../export/clipboard';
 import { isMacPlatform } from '../commands/keyboard';
 import { icons } from './icons';
 import { SegmentThumb } from '../ui/SegmentThumb';
-import { useDismiss } from '../ui/useDismiss';
 
 type Os = 'mac' | 'linux' | 'windows';
 
@@ -87,8 +86,6 @@ export function McpPanel({ onClose, desktop = inTauri() }: { onClose(): void; de
   useEffect(() => {
     if (desktop) void rescan();
   }, [desktop]);
-  // Resize only: it holds install output, which switching apps to check on the agent must not throw away.
-  useDismiss(onClose, { ref, blur: false, wheel: false });
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {

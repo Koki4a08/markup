@@ -3,11 +3,12 @@ import type { MarkupNode, Move } from '@markup/doc';
 import { icons } from './icons';
 import { IdSetStore, useIdIn } from './idSetStore';
 import { useDoc } from '../store/DocProvider';
-import { useNode, usePages } from '../store/hooks';
+import { useDeep, useNode, usePages } from '../store/hooks';
 import { useSelection } from '../canvas/selection';
 import { isFreshFocus, keepEditingAcrossWindowBlur } from '../ui/windowFocus';
 import { useDismiss } from '../ui/useDismiss';
 import { pageLink } from '@markup/protocol/links';
+import { SettingsButton } from '../ui/SettingsPage';
 import { copyText } from '../export/clipboard';
 
 interface Props {
@@ -22,6 +23,16 @@ interface Props {
   resizer?: ReactNode;
   /** Short status message (Link copied, or why a copy failed). */
   onNotify?(message: string): void;
+  onSettings?(): void;
+}
+
+function LayerMeta({ node }: { node: MarkupNode }) {
+  const { doc } = useDoc();
+  const agent = useDeep(doc.ydoc.getMap('working'), () => doc.working()[node.id] ?? null, [doc, node.id]);
+  if (agent) return <span className="row-meta is-agent">{agent.name}</span>;
+  if (!node.parentId || doc.getNode(node.parentId)?.parentId !== null) return null;
+  const width = String(node.styles.width ?? '');
+  return width ? <span className="row-meta">{width.replace(/px$/, '')}</span> : null;
 }
 
 type DropZone = 'before' | 'after' | 'inside';
@@ -46,7 +57,7 @@ interface Tree {
   contextMenu(at: { x: number; y: number }): void;
 }
 
-export const LayersPanel = memo(function LayersPanel({ activePageId, onPage, renamingId, onRenameDone, collapseSignal, onContextMenu, resizer, onNotify }: Props) {
+export const LayersPanel = memo(function LayersPanel({ activePageId, onPage, renamingId, onRenameDone, collapseSignal, onContextMenu, resizer, onNotify, onSettings }: Props) {
   const { doc, actor } = useDoc();
   const selection = useSelection();
   const pages = usePages();
@@ -143,12 +154,29 @@ export const LayersPanel = memo(function LayersPanel({ activePageId, onPage, ren
     stores.expanded.replace(open);
   };
   const canToggleAll = !!root?.children.length;
+  const layerCount = useSyncExternalStore(
+    useCallback((notify: () => void) => {
+      doc.nodes.observeDeep(notify);
+      return () => doc.nodes.unobserveDeep(notify);
+    }, [doc]),
+    () => {
+      const pending = [...(doc.getNode(rootId)?.children ?? [])];
+      let total = 0;
+      while (pending.length) {
+        const node = doc.getNode(pending.pop()!);
+        if (!node) continue;
+        total++;
+        pending.push(...node.children);
+      }
+      return total;
+    },
+  );
 
   return (
     <aside className="panel layers-panel" aria-label="Pages and layers">
       {resizer}
       <section className="panel-section">
-        <div className="panel-heading">
+        <div className="panel-heading section-label">
           <span>Pages</span>
           <button className="icon-button" aria-label="Add page" data-tip="Add page" onClick={() => onPage(doc.createPage(actor))}>
             {icons.plus}
@@ -203,8 +231,8 @@ export const LayersPanel = memo(function LayersPanel({ activePageId, onPage, ren
         )}
       </section>
       <section className="panel-section layers">
-        <div className="panel-heading">
-          <span>Layers</span>
+        <div className="panel-heading section-label">
+          <span>Layers</span><span className="row-meta">{layerCount}</span>
           {canToggleAll && (
             <button
               className="icon-button"
@@ -223,6 +251,7 @@ export const LayersPanel = memo(function LayersPanel({ activePageId, onPage, ren
           {root && root.children.length === 0 && <li className="empty-hint">Press F and drag on the canvas to draw an artboard.</li>}
         </ul>
       </section>
+      {onSettings && <SettingsButton onClick={onSettings} />}
     </aside>
   );
 });
@@ -454,6 +483,7 @@ const LayerRow = memo(function LayerRow({ id, depth, tree }: RowProps) {
         ) : (
           <span className="row-name">{node.name}</span>
         )}
+        {!renaming && <LayerMeta node={node} />}
         <span className={`row-actions ${node.locked || node.hidden ? 'has-on' : ''}`}>
           <button
             className={`icon-button ${node.locked ? 'is-on' : ''}`}

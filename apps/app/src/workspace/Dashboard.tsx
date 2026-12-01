@@ -6,11 +6,19 @@ import { isFreshFocus, keepEditingAcrossWindowBlur } from '../ui/windowFocus';
 import { useDismiss } from '../ui/useDismiss';
 import { SegmentThumb } from '../ui/SegmentThumb';
 import { copyText } from '../export/clipboard';
+import { searchContents, type ContentMatch } from './searchContents';
+import { SNAPSHOT_ATTR, SNAPSHOT_MARKER, pasteIntoDoc } from '../clipboard/paste';
+import { SnapshotDialog } from './SnapshotDialog';
 import { fileUrl } from './Workspace';
+import { SettingsButton } from '../ui/SettingsPage';
+import { useLayoutPreference } from '../ui/preferences';
+import { isMacPlatform } from '../commands/keyboard';
+import { ConnectAgent } from '../panels/NoSelection';
+import { LOCAL_USER } from '../App';
 import { AccountCard } from '../cloud/AccountCard';
 import { useCloudSync, type CloudFileStatus } from '../cloud/sync';
 
-type View = { kind: 'folder'; id: string | null } | { kind: 'archive' };
+type View = { kind: 'folder'; id: string | null } | { kind: 'archive' } | { kind: 'recent' };
 
 interface Menu {
   item: LibraryItem;
@@ -24,14 +32,27 @@ interface Menu {
 const byKindThenRecent = (a: LibraryItem, b: LibraryItem) => (a.type === b.type ? b.updatedAt - a.updatedAt : a.type === 'folder' ? -1 : 1);
 
 /** Folders on the left, the files of the chosen folder (or search results, or the archive) on the right. */
-export function Dashboard({ onOpened }: { onOpened(): void }) {
-  const { workspace } = useWorkspace();
+export function Dashboard({ onOpened, onSettings }: { onOpened(target?: ContentMatch & { fileId: string }): void; onSettings(): void }) {
+  const { workspace, bridgeStatus } = useWorkspace();
   const { library } = workspace;
   const items = useLibraryItems();
   // Cloud backup, while signed in; null otherwise (the cloud actions and badges stay hidden).
   const cloud = useCloudSync();
   const [view, setView] = useState<View>({ kind: 'folder', id: null });
   const [query, setQuery] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const mac = isMacPlatform();
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'k' || !(mac ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      search.current?.focus();
+      search.current?.select();
+    };
+    window.addEventListener('keydown', focusSearch);
+    return () => window.removeEventListener('keydown', focusSearch);
+  }, [mac]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,14 +76,38 @@ export function Dashboard({ onOpened }: { onOpened(): void }) {
   }, [view, currentFolder]);
 
   const q = query.trim().toLowerCase();
+  const inArchive = view.kind === 'archive';
+  const [content, setContent] = useState<{ query: string; archive: boolean; results: Array<ContentMatch & { file: LibraryItem }> }>();
+  useEffect(() => {
+    if (!q) return;
+    let cancelled = false;
+    const find = async () => {
+      const files = items.filter((item) => item.type === 'file' && item.archived === inArchive).sort(byKindThenRecent);
+      const results: Array<ContentMatch & { file: LibraryItem }> = [];
+      for (let i = 0; i < files.length && results.length < 60 && !cancelled; i += 4) {
+        const batch = await Promise.allSettled(files.slice(i, i + 4).map(async (file) =>
+          (await searchContents(workspace, file.id, q)).map((match) => ({ ...match, file })),
+        ));
+        for (const group of batch) if (group.status === 'fulfilled') results.push(...group.value);
+      }
+      if (!cancelled) setContent({ query: q, archive: inArchive, results: results.slice(0, 60) });
+    };
+    const timer = window.setTimeout(() => void find(), 180);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [workspace, items, q, inArchive]);
+  const contentReady = !!q && content?.query === q && content.archive === inArchive;
+  const matches = contentReady ? content.results : [];
+  const start = view.kind === 'folder' && view.id === null && !q && !showAll;
+  const recent = useMemo(() => items.filter((i) => i.type === 'file' && !i.archived).sort(byKindThenRecent), [items]);
   const shown = useMemo(() => {
     const inArchive = view.kind === 'archive';
     let list: LibraryItem[];
     if (q) list = items.filter((i) => i.archived === inArchive && i.name.toLowerCase().includes(q));
     else if (inArchive) list = items.filter((i) => i.archived && !(i.parentId && byId.get(i.parentId)?.archived));
+    else if (view.kind === 'recent') return recent;
     else list = items.filter((i) => !i.archived && i.parentId === view.id);
     return list.sort(byKindThenRecent);
-  }, [items, byId, view, q]);
+  }, [items, byId, view, q, recent]);
 
   const run = async (action: () => unknown) => {
     setError(null);
@@ -92,14 +137,41 @@ export function Dashboard({ onOpened }: { onOpened(): void }) {
     });
   };
 
-  const parentForNew = view.kind === 'folder' && !q ? (view.id ?? undefined) : undefined;
+  const parentForNew = !q ? currentFolder?.id : undefined;
 
-  const newFile = () =>
+  const newFile = (preset?: 'desktop' | 'mobile') =>
     run(async () => {
       const created = await workspace.createFile({ parentId: parentForNew });
-      await workspace.open(created.id);
+      const doc = await workspace.open(created.id);
+      if (preset) {
+        const page = doc.pages().find((entry) => entry.type === 'page');
+        if (page?.type === 'page') {
+          const desktop = preset === 'desktop';
+          doc.insertNodes(LOCAL_USER, page.rootId, [{
+            type: 'frame', name: desktop ? 'Desktop' : 'Mobile',
+            styles: {
+              position: 'absolute', left: '0px', top: '0px', display: 'flex', flexDirection: 'column',
+              width: desktop ? '1440px' : '390px', height: desktop ? '1024px' : '844px', backgroundColor: '#ffffff',
+            },
+          }]);
+        }
+      }
       onOpened();
     });
+
+  async function importSnapshot(html: string) {
+    if (!html.includes(SNAPSHOT_MARKER) && !new DOMParser().parseFromString(html, 'text/html').body.querySelector(`[${SNAPSHOT_ATTR}]`)) {
+      throw new Error('Capture a website with Markup Snapshot first, then paste it here.');
+    }
+    const created = await workspace.createFile({ name: 'Website snapshot', parentId: parentForNew });
+    const doc = await workspace.open(created.id);
+    await pasteIntoDoc(doc, LOCAL_USER, { html }, {
+      rootId: doc.rootOf(workspace.activePageId(doc.fileId)),
+      selection: [],
+      viewportCenter: { x: 480, y: 320 },
+    });
+    onOpened();
+  }
 
   const newFolder = () =>
     run(() => {
@@ -118,72 +190,105 @@ export function Dashboard({ onOpened }: { onOpened(): void }) {
     return out;
   }, [view, byId]);
 
-  const title = q ? `Results for “${query.trim()}”` : view.kind === 'archive' ? 'Archive' : (path.at(-1)?.name ?? 'All files');
+  const title = q ? `Results for “${query.trim()}”` : view.kind === 'archive' ? 'Archive' : view.kind === 'recent' ? 'Recent' : (path.at(-1)?.name ?? 'All files');
   const empty = q
     ? `Nothing ${view.kind === 'archive' ? 'archived ' : ''}matches “${query.trim()}”.`
     : view.kind === 'archive'
       ? 'Nothing archived. Archived files and folders appear here.'
-      : view.id
+      : currentFolder
         ? 'This folder is empty. Create a file here, or move one in from its menu.'
         : 'No files yet. Create one with New file.';
 
   return (
     <div className="dashboard">
       <aside className="panel dashboard-nav" aria-label="Folders">
-        <div className="panel-heading">Files</div>
-        <button className={`row ${view.kind === 'folder' && view.id === null && !q ? 'is-active' : ''}`} onClick={() => (setQuery(''), setView({ kind: 'folder', id: null }))}>
-          <span className="row-icon">{icons.home}</span>
-          <span className="row-name">All files</span>
+        <div className="dashboard-brand"><img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />Markup</div>
+        <button className={`row ${view.kind === 'recent' && !q ? 'is-active' : ''}`} onClick={() => (setQuery(''), setView({ kind: 'recent' }))}>
+          <span className="row-icon">{icons.history}</span><span className="row-name">Recent</span>
         </button>
-        <FolderTree folders={folders} parentId={null} depth={0} activeId={view.kind === 'folder' && !q ? view.id : null} onPick={(id) => (setQuery(''), setView({ kind: 'folder', id }))} />
+        <button className={`row ${view.kind === 'folder' && view.id === null && !q ? 'is-active' : ''}`} onClick={() => (setQuery(''), setView({ kind: 'folder', id: null }), setShowAll(false))}>
+          <span className="row-icon">{icons.home}</span>
+          <span className="row-name">All files</span><span className="row-meta">{recent.length}</span>
+        </button>
         <button className={`row dashboard-archive ${view.kind === 'archive' && !q ? 'is-active' : ''}`} onClick={() => (setQuery(''), setView({ kind: 'archive' }))}>
           <span className="row-icon">{icons.archive}</span>
           <span className="row-name">Archive</span>
         </button>
-        <AccountCard />
+        <div className="dashboard-folders">
+          <div className="section-label">
+            <span>Folders</span>
+            <button className="icon-button" aria-label="Add folder" data-tip="New folder" onClick={() => {
+              setShowAll(true);
+              if (view.kind !== 'folder') setView({ kind: 'folder', id: null });
+              void newFolder();
+            }}>{icons.plus}</button>
+          </div>
+          <FolderTree folders={folders} items={items} parentId={null} depth={0} activeId={view.kind === 'folder' && !q ? view.id : null} onPick={(id) => (setQuery(''), setView({ kind: 'folder', id }))} />
+        </div>
+        <div className="dashboard-footer">
+          <AccountCard sidebar />
+          <div className="dashboard-utilities">
+            <SettingsButton onClick={onSettings} />
+            <span className={`dashboard-bridge is-${bridgeStatus}`} role="status" data-tip-side="top"
+              data-tip={bridgeStatus === 'connected' ? 'Agents connected' : bridgeStatus === 'connecting' ? 'Connecting to agents' : 'Agents offline'}>
+              <i aria-hidden />
+              <span className="sr-only">{bridgeStatus === 'connected' ? 'Agents connected' : bridgeStatus === 'connecting' ? 'Connecting to agents' : 'Agents offline'}</span>
+            </span>
+          </div>
+        </div>
       </aside>
 
       <section className="dashboard-main" aria-label={title}>
-        <header className="dashboard-head">
-          <h1 className="dashboard-title">
-            {!q && path.length > 1 ? (
-              <>
-                {path.slice(0, -1).map((f) => (
-                  <span key={f.id}>
-                    <button className="crumb" onClick={() => setView({ kind: 'folder', id: f.id })}>
-                      {f.name}
-                    </button>
-                    <span className="crumb-sep" aria-hidden>
-                      /
+        <header className={start ? 'start' : 'dashboard-head'}>
+          {start && <><h1 className="start-title">What are we designing?</h1><p className="start-sub">Open a file, start a new one, or let your agent begin.</p></>}
+          <div className={start ? 'start-search' : 'dashboard-controls'}>
+            {!start && <h1 className="dashboard-title">
+              {!q && path.length > 1 ? (
+                <>
+                  {path.slice(0, -1).map((f) => (
+                    <span key={f.id}>
+                      <button className="crumb" onClick={() => setView({ kind: 'folder', id: f.id })}>
+                        {f.name}
+                      </button>
+                      <span className="crumb-sep" aria-hidden>
+                        /
+                      </span>
                     </span>
-                  </span>
-                ))}
-                {title}
-              </>
-            ) : (
-              title
-            )}
-          </h1>
-          <label className="search">
-            <span className="row-icon">{icons.search}</span>
-            <span className="sr-only">Search all folders</span>
-            <input type="search" placeholder="Search all folders" value={query} onChange={(e) => setQuery(e.target.value)} />
-          </label>
-          <div className="segmented is-icons" role="radiogroup" aria-label="View as">
-            <SegmentThumb />
-            {(['grid', 'list'] as const).map((l) => (
-              <button key={l} role="radio" aria-checked={layout === l} aria-label={l === 'grid' ? 'Grid' : 'List'} data-tip={l === 'grid' ? 'Grid' : 'List'} className={`segment is-icon ${layout === l ? 'is-active' : ''}`} onClick={() => setLayout(l)}>
-                {l === 'grid' ? icons.home : icons.list}
-              </button>
-            ))}
+                  ))}
+                  {title}
+                </>
+              ) : (
+                title
+              )}
+            </h1>}
+            <label className="search">
+              <span className="row-icon">{icons.search}</span>
+              <span className="sr-only">Search files, pages and layers</span>
+              <input ref={search} type="search" placeholder="Search files, pages and layers" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+            {start && <kbd className="kbd">{mac ? '⌘ K' : 'Ctrl K'}</kbd>}
+            {!start && <div className="segmented is-icons" role="radiogroup" aria-label="View as">
+              <SegmentThumb />
+              {(['grid', 'list'] as const).map((l) => (
+                <button key={l} role="radio" aria-checked={layout === l} aria-label={l === 'grid' ? 'Grid' : 'List'} data-tip={l === 'grid' ? 'Grid' : 'List'} className={`segment is-icon ${layout === l ? 'is-active' : ''}`} onClick={() => setLayout(l)}>
+                  {l === 'grid' ? icons.home : icons.list}
+                </button>
+              ))}
+            </div>}
+            {!start && <button className="text-button" onClick={() => void newFolder()}>
+              New folder
+            </button>}
+            <button className="primary-button" onClick={() => void newFile()}>
+              {icons.plus}
+              New file
+            </button>
           </div>
-          <button className="text-button" onClick={() => void newFolder()}>
-            New folder
-          </button>
-          <button className="primary-button" onClick={() => void newFile()}>
-            {icons.plus}
-            New file
-          </button>
+          {start && <div className="start-quick">
+            <button className="chip" onClick={() => void newFile('desktop')}>{icons.monitor} Desktop 1440</button>
+            <button className="chip" onClick={() => void newFile('mobile')}>{icons.mobile} Mobile 390</button>
+            <SnapshotDialog onImport={importSnapshot} />
+            <ConnectAgent variant="start" />
+          </div>}
         </header>
 
         {error && (
@@ -192,14 +297,15 @@ export function Dashboard({ onOpened }: { onOpened(): void }) {
           </p>
         )}
 
-        {shown.length === 0 ? (
+        {start && recent.length > 0 && <div className="start-recent-head"><strong>Recent</strong><button className="text-button" onClick={() => setShowAll(true)}>See all</button></div>}
+        {start && !recent.length ? null : (start ? recent : shown).length === 0 ? (
           q || view.kind === 'archive' ? (
-            <p className="empty-hint">{empty}</p>
+            matches.length === 0 && <p className="empty-hint" role="status">{q && !contentReady ? 'Searching…' : empty}</p>
           ) : (
             <div className="dashboard-empty">
-              <span className="panel-empty-icon">{view.id ? icons.folder : icons.file}</span>
-              <p className="panel-empty-title">{view.id ? 'This folder is empty' : 'No files yet'}</p>
-              <p className="panel-empty-text">{view.id ? 'Create a file here, or move one in from its menu.' : 'A file holds pages of artboards that you and connected agents edit together.'}</p>
+              <span className="panel-empty-icon">{currentFolder ? icons.folder : icons.file}</span>
+              <p className="panel-empty-title">{currentFolder ? 'This folder is empty' : 'No files yet'}</p>
+              <p className="panel-empty-text">{currentFolder ? 'Create a file here, or move one in from its menu.' : 'A file holds pages of artboards that you and connected agents edit together.'}</p>
               <button className="primary-button" onClick={() => void newFile()}>
                 {icons.plus}
                 New file
@@ -207,8 +313,8 @@ export function Dashboard({ onOpened }: { onOpened(): void }) {
             </div>
           )
         ) : (
-          <ul className={layout === 'list' ? 'file-list' : 'file-grid'}>
-            {shown.map((item, i) => (
+          <ul className={start ? 'file-grid start-recent-grid' : layout === 'list' ? 'file-list' : 'file-grid'}>
+            {(start ? recent.slice(0, 3) : shown).map((item, i) => (
               <li key={item.id} style={{ '--i': Math.min(i, 12) } as CSSProperties}>
                 <Card
                   item={item}
@@ -229,6 +335,23 @@ export function Dashboard({ onOpened }: { onOpened(): void }) {
             ))}
           </ul>
         )}
+        {matches.length > 0 && <section className="dashboard-content-results" aria-label="Pages and layers">
+          <h2 className="section-label">Pages and layers</h2>
+          <ul>
+            {matches.map(({ file, name, kind, pageId, nodeId }) => (
+              <li key={`${file.id}:${nodeId ?? pageId}`}>
+                <button className="row" onClick={() => void run(async () => {
+                  await workspace.open(file.id, pageId);
+                  onOpened({ fileId: file.id, name, kind, pageId, nodeId });
+                })}>
+                  <span className="row-icon">{kind === 'Page' ? icons.page : icons.frame}</span>
+                  <span className="row-name">{name}</span>
+                  <span className="row-meta">{kind} · {file.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>}
       </section>
 
       {menu && (
@@ -293,7 +416,7 @@ function locationOf(item: LibraryItem, byId: Map<string, LibraryItem>): string {
   return item.parentId ? (byId.get(item.parentId)?.name ?? 'All files') : 'All files';
 }
 
-function FolderTree({ folders, parentId, depth, activeId, onPick }: { folders: LibraryItem[]; parentId: string | null; depth: number; activeId: string | null; onPick(id: string): void }) {
+function FolderTree({ folders, items, parentId, depth, activeId, onPick }: { folders: LibraryItem[]; items: LibraryItem[]; parentId: string | null; depth: number; activeId: string | null; onPick(id: string): void }) {
   const children = folders.filter((f) => f.parentId === parentId).sort((a, b) => a.name.localeCompare(b.name));
   if (!children.length || depth > 32) return null;
   return (
@@ -302,9 +425,9 @@ function FolderTree({ folders, parentId, depth, activeId, onPick }: { folders: L
         <li key={f.id}>
           <button className={`row ${activeId === f.id ? 'is-active' : ''}`} style={{ paddingLeft: 12 + depth * 14 }} onClick={() => onPick(f.id)}>
             <span className="row-icon">{icons.folder}</span>
-            <span className="row-name">{f.name}</span>
+            <span className="row-name">{f.name}</span><span className="row-meta">{items.filter((item) => item.parentId === f.id && !item.archived).length}</span>
           </button>
-          <FolderTree folders={folders} parentId={f.id} depth={depth + 1} activeId={activeId} onPick={onPick} />
+          <FolderTree folders={folders} items={items} parentId={f.id} depth={depth + 1} activeId={activeId} onPick={onPick} />
         </li>
       ))}
     </ul>
@@ -420,29 +543,6 @@ function CloudBadge({ status }: { status: CloudFileStatus }) {
       {icons[icon]}
     </span>
   );
-}
-
-type Layout = 'grid' | 'list';
-const LAYOUT_KEY = 'markup:dashboard-layout';
-
-/** Grid or list, remembered on this machine. */
-function useLayoutPreference(): [Layout, (l: Layout) => void] {
-  const [layout, setLayout] = useState<Layout>(() => {
-    try {
-      return localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'grid';
-    } catch {
-      return 'grid';
-    }
-  });
-  const set = (l: Layout) => {
-    setLayout(l);
-    try {
-      localStorage.setItem(LAYOUT_KEY, l);
-    } catch {
-      // Storage unavailable: the choice lasts for this session only.
-    }
-  };
-  return [layout, set];
 }
 
 function formatWhen(ms: number): string {

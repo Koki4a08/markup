@@ -339,6 +339,10 @@ export function useUsageSyncEnabled(): boolean {
 
 let shared: { store: UsageStore; sync: ReturnType<typeof createUsageSync> } | null = null;
 
+export function todayDeviceUsage(): UsageMetrics | null {
+  return shared?.store.today() ?? null;
+}
+
 export function recordToolCall(agent: string, tool: string): void {
   if (shared) count.toolCall(shared.store, agent, tool);
 }

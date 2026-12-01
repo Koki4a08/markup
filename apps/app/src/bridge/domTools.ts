@@ -3,6 +3,7 @@ import type { DomToolName } from '@markup/protocol';
 import type { DomTools } from './client';
 import { nodeElementIn } from '../canvas/registry';
 import { revealsSettled } from '../canvas/deferred';
+import { NEUTRAL } from '../export/render';
 
 const MAX_SCREENSHOT_SIDE = 2048;
 const THUMBNAIL_WIDTH = 320;
@@ -98,7 +99,7 @@ export function createDomTools(opts: { doc: MarkupDoc; canvas: () => HTMLElement
       if (!w || !h) throw new MarkupError('INVALID_ARGUMENT', `Node ${nodeId} has no size to capture.`);
       const pixelRatio = Math.min(scale, MAX_SCREENSHOT_SIDE / Math.max(w, h));
       const { toPng } = await import('html-to-image');
-      const dataUrl = await toPng(el, { pixelRatio, cacheBust: true, style: { translate: 'none', margin: '0', left: '0', top: '0', position: 'relative' } });
+      const dataUrl = await toPng(el, { pixelRatio, cacheBust: true, style: NEUTRAL });
       return { data: dataUrl.slice(dataUrl.indexOf(',') + 1), mimeType: 'image/png', width: Math.round(w * pixelRatio), height: Math.round(h * pixelRatio) };
     },
   };

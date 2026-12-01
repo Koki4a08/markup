@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MarkupLibrary, type Actor } from '@markup/doc';
 import { importFoundationFile } from '../src/workspace/persistence';
+import { searchContents } from '../src/workspace/searchContents';
 import { fileUrl } from '../src/workspace/Workspace';
 import { memoryWorkspace } from './memoryWorkspace';
 
@@ -9,6 +10,23 @@ const you: Actor = { id: 'local-user', kind: 'human', name: 'You' };
 afterEach(() => vi.useRealTimers());
 
 describe('workspace', () => {
+  it('finds matching pages and nested layers in an open file', async () => {
+    const { workspace, addFile } = memoryWorkspace();
+    const id = addFile('Landing');
+    const doc = await workspace.open(id);
+    const pageId = doc.createPage(you, { name: 'Hero concepts' });
+    const [frameId] = doc.insertNodes(you, doc.rootOf(pageId), [{
+      type: 'frame', name: 'Desktop', children: [{ type: 'text', name: 'Hero heading', text: 'Example' }],
+    }]);
+    const nodeId = doc.requireNode(frameId!).children[0];
+    await expect(searchContents(workspace, id, 'hero')).resolves.toEqual([
+      { kind: 'Page', name: 'Hero concepts', pageId },
+      { kind: 'Layer', name: 'Hero heading', nodeId, pageId },
+    ]);
+    await expect(searchContents(workspace, id, 'unmatched')).resolves.toEqual([]);
+    workspace.dispose();
+  });
+
   it('archiving an open file closes its tab once, even with a pending touch', async () => {
     const { workspace, addFile, library, released } = memoryWorkspace();
     const id = addFile('Landing');

@@ -4,6 +4,7 @@ import { announceLive, endPreview } from '../canvas/preview';
 import { useDoc } from '../store/DocProvider';
 import { useNode } from '../store/hooks';
 import { ColorField, Section } from './fields/fields';
+import { icons } from './icons';
 import { McpPanel } from './McpPanel';
 
 /** The canvas colour a page shows when it has no background of its own (the editor theme's). */
@@ -14,7 +15,6 @@ export const NoSelection = memo(function NoSelection({ pageRootId }: { pageRootI
   return (
     <div className="inspector-body">
       <PageSection rootId={pageRootId} />
-      <McpSection />
     </div>
   );
 });
@@ -42,31 +42,50 @@ function PageSection({ rootId }: { rootId: string }) {
   );
 }
 
-function McpSection() {
+export function ConnectAgent({ variant = 'inspector' }: { variant?: 'start' | 'inspector' }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<CSSProperties>({ visibility: 'hidden' });
 
-  // Beside the right panel, top-aligned with the button, kept inside the window.
   useLayoutEffect(() => {
-    if (!open || !button.current) return;
-    const r = button.current.getBoundingClientRect();
-    const panel = button.current.closest('.panel')?.getBoundingClientRect() ?? r;
-    setPos({ top: Math.max(8, Math.min(r.top - 12, window.innerHeight - 480)), right: Math.round(window.innerWidth - panel.left + 8) });
-  }, [open]);
+    const trigger = button.current;
+    const element = popup.current;
+    if (!open || !trigger || !element) return;
+    const margin = 8;
+    const place = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const panel = trigger.closest('.panel')?.getBoundingClientRect();
+      const { width, height } = element.getBoundingClientRect();
+      const left = variant === 'inspector' && panel ? panel.left - width - margin : anchor.left;
+      const top = variant === 'inspector' ? anchor.top - 12 : anchor.bottom + margin;
+      setPos({
+        left: Math.max(margin, Math.min(left, window.innerWidth - width - margin)),
+        top: Math.max(margin, Math.min(top, window.innerHeight - height - margin)),
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(element);
+    window.addEventListener('resize', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+    };
+  }, [open, variant]);
 
   return (
-    <Section title="MCP">
-      <button ref={button} type="button" className="section-button is-wide" data-mcp-toggle aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        Connect your agent
+    <>
+      <button ref={button} type="button" className={variant === 'start' ? 'chip' : 'section-button is-wide'} data-mcp-toggle aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {variant === 'start' ? <>{icons.agent} Ask your agent</> : 'Connect your agent'}
       </button>
       {open &&
         createPortal(
-          <div className="mcp-side" style={pos}>
+          <div ref={popup} className="mcp-side" style={pos}>
             <McpPanel onClose={() => setOpen(false)} />
           </div>,
           button.current?.closest('.app-shell') ?? document.body,
         )}
-    </Section>
+    </>
   );
 }

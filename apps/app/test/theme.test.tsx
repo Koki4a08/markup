@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { getThemePreference, resolveTheme, setThemePreference } from '../src/ui/theme';
-import { SettingsMenu } from '../src/ui/SettingsMenu';
+import { SettingsPage } from '../src/ui/SettingsPage';
 
 afterEach(() => {
   setThemePreference('dark');
@@ -22,13 +22,22 @@ describe('theme', () => {
     expect(resolveTheme('system')).toBe('light');
   });
 
-  it('the Settings panel switches the theme', () => {
-    render(<SettingsMenu />);
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  it('the Settings page switches the theme', () => {
+    render(<SettingsPage onBack={() => undefined} />);
     fireEvent.click(screen.getByRole('radio', { name: /Light/ }));
     expect(getThemePreference()).toBe('light');
     expect(screen.getByRole('radio', { name: /Light/ }).getAttribute('aria-checked')).toBe('true');
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+    expect(screen.getByRole('main', { name: 'Settings' })).toBeTruthy();
+  });
+
+  it('saves file layout and resets saved panel widths from Workspace', () => {
+    localStorage.setItem('markup:panel-widths', JSON.stringify({ left: 350, right: 380 }));
+    render(<SettingsPage onBack={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'File view' }), { target: { value: 'list' } });
+    expect(localStorage.getItem('markup:dashboard-layout')).toBe('list');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset widths' }));
+    expect(localStorage.getItem('markup:panel-widths')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Panel widths restored.');
   });
 });

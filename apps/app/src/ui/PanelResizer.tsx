@@ -13,11 +13,13 @@ export const PANEL_LIMITS = {
 
 const STORAGE_KEY = 'markup:panel-widths';
 const STEP = 16;
+const defaults = { left: PANEL_LIMITS.left.initial, right: PANEL_LIMITS.right.initial };
+let sessionWidths: PanelWidths = defaults;
 
 const clamp = (side: keyof PanelWidths, w: number) => Math.round(Math.min(PANEL_LIMITS[side].max, Math.max(PANEL_LIMITS[side].min, w)));
 
 function restore(): PanelWidths {
-  const fallback = { left: PANEL_LIMITS.left.initial, right: PANEL_LIMITS.right.initial };
+  const fallback = sessionWidths;
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<PanelWidths> | null;
     if (!saved) return fallback;
@@ -27,10 +29,16 @@ function restore(): PanelWidths {
   }
 }
 
+export function resetPanelWidths() {
+  sessionWidths = defaults;
+  try { localStorage.removeItem(STORAGE_KEY); } catch { /* session only */ }
+}
+
 /** Side panel widths, remembered on this machine. */
 export function usePanelWidths(): [PanelWidths, Dispatch<SetStateAction<PanelWidths>>] {
   const [widths, setWidths] = useState(restore);
   useEffect(() => {
+    sessionWidths = widths;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(widths));
     } catch {

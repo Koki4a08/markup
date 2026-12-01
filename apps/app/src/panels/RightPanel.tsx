@@ -17,14 +17,14 @@ export const RightPanel = memo(function RightPanel({
   comments,
   resizer,
   pageRootId = '',
-  top,
+  footer,
   noSelection,
 }: {
   comments: CommentsPanelProps;
   resizer?: ReactNode;
   pageRootId?: string;
-  /** Above the tabs: agent status and zoom. */
-  top?: ReactNode;
+  /** Agent activity or connection action. */
+  footer?: ReactNode;
   /** Design tab content while nothing is selected. */
   noSelection?: ReactNode;
 }) {
@@ -35,7 +35,6 @@ export const RightPanel = memo(function RightPanel({
   return (
     <aside className="panel inspector" aria-label="Design, theme, comments and history">
       {resizer}
-      {top}
       <div className="panel-tabs" role="tablist">
         <div className="segmented">
           <SegmentThumb />
@@ -61,6 +60,7 @@ export const RightPanel = memo(function RightPanel({
       <div role="tabpanel" className="panel-body" key={tab}>
         {tab === 'design' ? <Inspector empty={noSelection} /> : tab === 'theme' ? <ThemePanel pageRootId={pageRootId} /> : tab === 'comments' ? <CommentsPanel {...comments} /> : <AgentLog />}
       </div>
+      {tab === 'design' && footer}
     </aside>
   );
 });

@@ -206,7 +206,7 @@
 }
 
 /* A small switch drawn on the native checkbox, so it stays keyboard and screen-reader friendly. */
-.account-switch input {
+:is(.account-switch input, .settings-motion-toggle) {
   position: relative;
   flex-shrink: 0;
   width: 26px;
@@ -218,7 +218,7 @@
   transition: background-color var(--dur-fast) ease-out;
 }
 
-.account-switch input::after {
+:is(.account-switch input, .settings-motion-toggle)::after {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -231,15 +231,15 @@
   transition: transform var(--dur-fast) ease-out;
 }
 
-.account-switch input:checked {
+:is(.account-switch input, .settings-motion-toggle):checked {
   background: var(--accent-fill);
 }
 
-.account-switch input:checked::after {
+:is(.account-switch input, .settings-motion-toggle):checked::after {
   transform: translateX(10px);
 }
 
-.account-switch input:focus-visible {
+:is(.account-switch input, .settings-motion-toggle):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }

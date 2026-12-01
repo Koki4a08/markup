@@ -28,7 +28,7 @@ type PdfResampling = NonNullable<ExportSetting['pdfResampling']>;
 // The clone copies every computed property, logical insets included; Chrome lets those
 // (inset-inline-start/inset-block-start, the canvas position) win over left/top, which moved
 // far-placed artboards out of the image. Reset both forms.
-const NEUTRAL = {
+export const NEUTRAL = {
   transform: 'none',
   translate: 'none',
   rotate: 'none',

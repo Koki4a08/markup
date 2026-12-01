@@ -10,19 +10,19 @@ import './account.css';
  * The account, pinned to the bottom of the Files sidebar. Hidden entirely in builds without
  * account settings and in the browser version.
  */
-export function AccountCard() {
+export function AccountCard({ sidebar = false }: { sidebar?: boolean }) {
   const state = useAccount();
-  if (state.status === 'off') return null;
+  if (state.status === 'off' || state.status === 'loading') return null;
   return (
     <div className="dashboard-account">
       <div className={`account-card is-${state.status}`}>
-        <CardBody state={state} />
+        <CardBody state={state} sidebar={sidebar} />
       </div>
     </div>
   );
 }
 
-function CardBody({ state }: { state: AccountState }) {
+function CardBody({ state, sidebar }: { state: AccountState; sidebar: boolean }) {
   const account = sharedAccount();
   switch (state.status) {
     case 'off':
@@ -66,12 +66,22 @@ function CardBody({ state }: { state: AccountState }) {
     case 'finishing':
       return <Head icon={<Spinner />} title="Signing in…" />;
     case 'signedIn':
-      return <SignedIn user={state.user} signingOut={!!state.signingOut} error={state.error} />;
+      return <SignedIn user={state.user} signingOut={!!state.signingOut} error={state.error} storageInMenu={sidebar} />;
   }
 }
 
+export function AccountButton() {
+  const state = useAccount();
+  if (state.status === 'off' || state.status === 'loading') return null;
+  if (state.status === 'signedIn') {
+    return <div className="account-title"><SignedIn user={state.user} signingOut={!!state.signingOut} error={state.error} compact /></div>;
+  }
+  const busy = state.status === 'waiting' || state.status === 'finishing';
+  return <button className="account-pill" disabled={busy} onClick={() => void sharedAccount()?.signIn('login')}>{busy && <Spinner bare />}{busy ? 'Signing in…' : 'Sign in'}</button>;
+}
+
 /** Signed in: who, and a menu with the usage setting and Sign out. */
-function SignedIn({ user, signingOut, error }: { user: AccountUser; signingOut: boolean; error?: string }) {
+function SignedIn({ user, signingOut, error, compact = false, storageInMenu = compact }: { user: AccountUser; signingOut: boolean; error?: string; compact?: boolean; storageInMenu?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -100,23 +110,25 @@ function SignedIn({ user, signingOut, error }: { user: AccountUser; signingOut: 
     <>
       <button
         ref={button}
-        className={`account-identity ${open ? 'is-open' : ''}`}
+        className={`${compact ? 'account-pill' : 'account-identity'} ${open ? 'is-open' : ''}`}
         aria-label={`Account: ${user.name ?? user.email}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
         <Avatar user={user} />
-        <span className="account-identity-text">
+        {compact ? <span>{user.name?.trim().split(/\s+/)[0] || user.email.split('@')[0]}</span> : <span className="account-identity-text">
           <strong>{user.name ?? user.email}</strong>
           {user.name && <span>{user.email}</span>}
-        </span>
-        <span className="account-identity-more">{icons.more}</span>
+        </span>}
+        {!compact && <span className="account-identity-more">{icons.more}</span>}
       </button>
-      <StorageMeter />
-      {error && <ErrorNote message={error} />}
+      {!storageInMenu && <StorageMeter />}
+      {!compact && error && <ErrorNote message={error} />}
       {open && (
         <div ref={ref} className="account-pop" role="dialog" aria-label="Account">
+          {storageInMenu && <StorageMeter />}
+          {compact && error && <ErrorNote message={error} />}
           <UsageSetting />
           <div className="account-pop-sep" />
           <button className="account-pop-item" onClick={() => void sharedAccount()?.signOut()} disabled={signingOut}>
@@ -130,7 +142,7 @@ function SignedIn({ user, signingOut, error }: { user: AccountUser; signingOut: 
 }
 
 /** Cloud storage used of the plan's quota, once the first count arrives. */
-function StorageMeter() {
+export function StorageMeter() {
   const usage = useCloudSync()?.usage();
   if (!usage || usage.quota <= 0) return null;
   const share = Math.min(1, usage.used / usage.quota);
@@ -170,7 +182,7 @@ export function formatBytes(bytes: number): string {
 }
 
 /** "Save my usage stats" switch, and deleting what was saved (two clicks). */
-function UsageSetting() {
+export function UsageSetting() {
   const enabled = useUsageSyncEnabled();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -246,7 +258,7 @@ function ErrorNote({ message }: { message: string }) {
 }
 
 /** The profile photo when there is one, else the orb (the app's accent, as on the website). */
-function Avatar({ user }: { user: AccountUser | null }) {
+export function Avatar({ user }: { user: AccountUser | null }) {
   const [failed, setFailed] = useState(false);
   if (user?.avatar && !failed) {
     return <img className="account-avatar" src={user.avatar} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;

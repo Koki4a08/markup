@@ -12,9 +12,11 @@ import { startCloudSync } from './cloud/sync';
 import { startShareSync } from './cloud/share';
 import { tabShortcut, tabTarget, type TabCommand } from './desktop/tabShortcuts';
 import { inTauri } from './export/clipboard';
+import { SettingsPage } from './ui/SettingsPage';
 import { TooltipLayer } from './ui/Tooltip';
 import { isMacPlatform } from './commands/keyboard';
 import { DocProvider } from './store/DocProvider';
+import type { ContentMatch } from './workspace/searchContents';
 import { Dashboard } from './workspace/Dashboard';
 import { FileTabs } from './workspace/FileTabs';
 import { mergeStoredState, openLocalWorkspace, readStoredState, restoreTabs, saveTabs } from './workspace/persistence';
@@ -89,6 +91,9 @@ export function Shell() {
   const { workspace } = useWorkspace();
   const tabs = useTabs();
   const active = tabs.find((t) => t.active);
+  const [searchTarget, setSearchTarget] = useState<(ContentMatch & { fileId: string }) | null>(null);
+  const [titleActions, setTitleActions] = useState<HTMLDivElement | null>(null);
+  const [settings, setSettings] = useState(false);
   const [dashboard, setDashboard] = useState(() => !active);
   const mac = isMacPlatform();
   const shortcut = mac ? '⌘\\' : 'Ctrl+\\';
@@ -99,7 +104,10 @@ export function Shell() {
     setDashboard(activeId === null);
   }, [activeId]);
   // open() on the tab already in front changes nothing above, but must still leave the dashboard.
-  useEffect(() => workspace.on('reveal', () => setDashboard(false)), [workspace]);
+  useEffect(() => workspace.on('reveal', () => {
+    setSettings(false);
+    setDashboard(false);
+  }), [workspace]);
 
   // A pinch or Ctrl+wheel over the panels must not zoom the whole app; the canvas handles its own.
   useEffect(() => preventAppZoom(), []);
@@ -132,6 +140,15 @@ export function Shell() {
   useEffect(() => {
     const desktop = inTauri();
     const onKey = (e: KeyboardEvent) => {
+      if ((e.key === ',' || e.code === 'Comma') && (mac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (!e.repeat) setSettings((open) => !open);
+        return;
+      }
+      if (settings) {
+        if (e.key === 'Escape' && !e.defaultPrevented) setSettings(false);
+        return;
+      }
       if (e.code === 'Backslash' && (mac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setDashboard((d) => (d && workspace.activeDoc() ? false : true));
@@ -146,7 +163,7 @@ export function Shell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mac, workspace, runTab]);
+  }, [mac, workspace, runTab, settings]);
 
   // macOS File menu (New File ⌘N, Close Tab ⌘W) arrives as events from the native menu bar.
   useEffect(() => {
@@ -169,7 +186,7 @@ export function Shell() {
   }, [runTab]);
 
   const doc = activeId ? workspace.doc(activeId) : undefined;
-  const title = dashboard || !active ? 'Markup' : `${active.name} - Markup`;
+  const title = settings ? 'Settings - Markup' : dashboard || !active ? 'Markup' : `${active.name} - Markup`;
   useEffect(() => setWindowTitle(title), [title]);
   // Leaving the editor for the dashboard: refresh this file's card from what is on screen right now.
   const toggleDashboard = () => {
@@ -181,15 +198,29 @@ export function Shell() {
   return (
     <div className="app-shell">
       <TooltipLayer />
-      <FileTabs dashboard={dashboard || !doc} onDashboard={toggleDashboard} onTab={() => setDashboard(false)} shortcut={shortcut} />
-      {dashboard || !doc ? (
+      <FileTabs
+        dashboard={!settings && (dashboard || !doc)}
+        onDashboard={() => {
+          if (settings) {
+            setSettings(false);
+            setDashboard(true);
+          } else toggleDashboard();
+        }}
+        onTab={() => { setSettings(false); setDashboard(false); }}
+        shortcut={shortcut}
+        right={!settings && !dashboard && doc ? <div ref={setTitleActions} className="title-actions" /> : undefined}
+      />
+      {settings ? (
+        <SettingsPage onBack={() => setSettings(false)} />
+      ) : dashboard || !doc ? (
         <>
-          <Dashboard onOpened={() => setDashboard(false)} />
+          <Dashboard onSettings={() => setSettings(true)} onOpened={(target) => { setSearchTarget(target ?? null); setDashboard(false); }} />
           <UpdateNotice />
         </>
       ) : (
         <DocProvider key={doc.fileId} doc={doc} actor={LOCAL_USER} undo={undo}>
-          <Editor />
+          <Editor titleActions={titleActions} searchTarget={searchTarget?.fileId === doc.fileId ? searchTarget : null}
+            onSearchRevealed={() => setSearchTarget(null)} onSettings={() => setSettings(true)} />
         </DocProvider>
       )}
     </div>

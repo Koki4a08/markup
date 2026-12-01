@@ -5,6 +5,7 @@ target
 .impeccable/mocks
 *.log
 .impeccable
+.unslop-anything
 PRODUCT.md
 
 # Local agent guidance: kept out of commits
