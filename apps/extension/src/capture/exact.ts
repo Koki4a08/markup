@@ -621,7 +621,7 @@ class Exact {
     const width = parseFloat(styles.get('width') ?? '') || r.width;
     const height = parseFloat(styles.get('height') ?? '') || r.height;
     const decls = placed(styles, place);
-    const clone = cleanSvg(el, this.env, width, height);
+    const clone = cleanSvg(el, this.env, width, height, (child, ccs) => motionStyle(this.env, this.keyframes, child, undefined, ccs));
     if (!decls.some(([k]) => DOUBLES_ON_SVG.test(k))) {
       clone.setAttribute('style', styleAttr(decls));
       return clone.outerHTML;

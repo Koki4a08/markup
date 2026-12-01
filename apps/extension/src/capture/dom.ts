@@ -86,18 +86,90 @@ export function renderedChildren(el: Element, style?: StyleOf): Node[] {
   return out;
 }
 
+/** The animation declarations (and @keyframes, registered by the caller) for an element inside an svg. */
+export type SvgMotion = (el: Element, cs: CSSStyleDeclaration) => Decl[];
+
+/** Inherited svg and text properties a stylesheet can set on elements inside an svg. */
+const SVG_INHERITED = [
+  'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap', 'stroke-linejoin',
+  'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'paint-order', 'font-family', 'font-size', 'font-weight',
+  'font-style', 'letter-spacing', 'word-spacing', 'text-anchor', 'visibility',
+];
+/** Initial values the svg's own children leave out (fonts are always written: Markup's text style differs). */
+const SVG_INITIAL: Record<string, string> = {
+  'fill-opacity': '1', 'fill-rule': 'nonzero', 'stroke-width': '1px', 'stroke-opacity': '1', 'stroke-linecap': 'butt',
+  'stroke-linejoin': 'miter', 'stroke-miterlimit': '4', 'stroke-dasharray': 'none', 'stroke-dashoffset': '0px',
+  'paint-order': 'normal', 'font-style': 'normal', 'letter-spacing': 'normal', 'word-spacing': '0px', 'text-anchor': 'start',
+  visibility: 'visible',
+};
+/** Not inherited: written when they differ from the initial value. */
+const SVG_OWN: [prop: string, initial: RegExp][] = [
+  ['opacity', /^1$/],
+  ['dominant-baseline', /^auto$/],
+  ['alignment-baseline', /^(auto|baseline)$/],
+  ['mix-blend-mode', /^normal$/],
+  ['transform', /^none$/],
+];
+
+/**
+ * The computed svg and text properties of an element inside an svg, as declarations: inherited ones where they
+ * differ from the parent's (all of them for the svg's own children, whose parent in Markup is not the page's
+ * svg), the rest where they differ from the initial value. Paint with url() or currentColor stays with the
+ * attribute handling in cleanSvg.
+ */
+export function svgChildDecls(el: Element, cs: CSSStyleDeclaration, parent: CSSStyleDeclaration | null): Decl[] {
+  const out: Decl[] = [];
+  const shape = SHAPES.has(el.localName);
+  for (const prop of SVG_INHERITED) {
+    const v = get(cs, prop);
+    if (!v || (parent ? get(parent, prop) === v : SVG_INITIAL[prop] === v)) continue;
+    if ((prop === 'fill' || prop === 'stroke') && (shape || /url\(|currentcolor/i.test(v))) continue;
+    out.push([prop, v]);
+  }
+  for (const [prop, initial] of SVG_OWN) {
+    const v = get(cs, prop);
+    if (v && !initial.test(v)) out.push([prop, v]);
+  }
+  // A CSS transform (or one a keyframe animates) turns around transform-origin inside transform-box.
+  const animated = !/^(none)?$/.test(get(cs, 'animation-name'));
+  if (animated || out.some(([k]) => k === 'transform')) {
+    for (const prop of ['transform-box', 'transform-origin']) {
+      const v = get(cs, prop);
+      if (v) out.push([prop, v]);
+    }
+  }
+  return out;
+}
+
 /**
  * A self-contained copy of an inline svg: computed fill/stroke on shapes, currentColor resolved, event handlers,
  * scripts and foreignObject removed, sprite references and outside definitions inlined, ids made unique, and an
  * explicit pixel size. The caller sets style.
  */
-export function cleanSvg(el: SVGSVGElement, env: CaptureEnv, width: number, height: number): SVGSVGElement {
+export function cleanSvg(el: SVGSVGElement, env: CaptureEnv, width: number, height: number, motion?: SvgMotion): SVGSVGElement {
   const clone = el.cloneNode(true) as SVGSVGElement;
   const originals = [el, ...Array.from(el.querySelectorAll('*'))];
   const copies = [clone, ...Array.from(clone.querySelectorAll('*'))];
+  const styles = new Map<Element, CSSStyleDeclaration>();
+  const hidden: Element[] = [];
   originals.forEach((orig, i) => {
     const copy = copies[i]!;
     const ocs = env.style(orig);
+    styles.set(orig, ocs);
+    if (i > 0) {
+      if (get(ocs, 'display') === 'none') {
+        hidden.push(copy);
+        return;
+      }
+      // Rules from the page's stylesheets (class selectors) do not come along: the computed style does.
+      const up = orig.parentNode as Element | null;
+      const decls = svgChildDecls(orig, ocs, !up || up === el ? null : styles.get(up) ?? null);
+      const own = motion?.(orig, ocs) ?? [];
+      const merged = new Map<string, string>([...decls, ...own]);
+      const inline = copy.getAttribute('style');
+      const style = styleAttr([...merged]);
+      if (style) copy.setAttribute('style', inline ? `${inline};${style}` : style);
+    }
     const color = get(ocs, 'color');
     for (const a of Array.from(copy.attributes)) {
       if (/^on/i.test(a.name)) copy.removeAttribute(a.name);
@@ -113,6 +185,7 @@ export function cleanSvg(el: SVGSVGElement, env: CaptureEnv, width: number, heig
       }
     }
   });
+  hidden.forEach((n) => n.remove());
   inlineSprites(clone, el);
   isolateSvgIds(clone, el);
   clone.querySelectorAll('script, foreignObject').forEach((n) => n.remove());

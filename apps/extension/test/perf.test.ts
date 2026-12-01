@@ -56,6 +56,34 @@ describe('cleanSvg sprites', () => {
   });
 });
 
+describe('cleanSvg stylesheet styles', () => {
+  // Computed style per element id, as a page stylesheet (class rules) would leave it.
+  const computed: Record<string, Record<string, string>> = {
+    t: { 'font-family': 'Inter', 'font-size': '16px' },
+    g: { 'font-family': 'Inter', 'font-size': '8px', opacity: '1', 'text-anchor': 'start' },
+    a: { 'font-family': 'Inter', 'font-size': '8px', 'text-anchor': 'middle', opacity: '0', 'animation-name': 'swap', 'transform-box': 'fill-box', 'transform-origin': '2px 4px' },
+    b: { 'font-family': 'Inter', 'font-size': '8px', 'text-anchor': 'start', opacity: '1' },
+    h: { display: 'none' },
+  };
+  const env = {
+    style: (el: Element) => ({ getPropertyValue: (p: string) => computed[el.getAttribute('data-k') ?? '']?.[p] ?? '' }),
+  } as unknown as CaptureEnv;
+
+  it('writes the computed text styles and animations on children, hidden ones left out', () => {
+    document.body.innerHTML = `<svg id="t" data-k="t" viewBox="0 0 10 10"><g data-k="g"><text data-k="a" class="s-t a">1</text><text data-k="b">2</text></g><rect data-k="h"/></svg>`;
+    const motion = (el: Element) => (el.getAttribute('data-k') === 'a' ? ([['animation-name', 'mk-swap-1']] as [string, string][]) : []);
+    const clone = cleanSvg(document.getElementById('t') as unknown as SVGSVGElement, env, 10, 10, motion);
+    const style = (id: string) => clone.querySelector(`[data-k="${id}"]`)?.getAttribute('style') ?? '';
+    // Fonts always on the svg's own children; defaults (opacity 1, text-anchor start) left out.
+    expect(style('g')).toBe('font-family:Inter;font-size:8px');
+    // Only what differs from the parent, plus the animation and the box it turns in.
+    expect(style('a')).toBe('text-anchor:middle;opacity:0;transform-box:fill-box;transform-origin:2px 4px;animation-name:mk-swap-1');
+    expect(style('b')).toBe('');
+    expect(clone.querySelector('[data-k=h]')).toBeNull();
+    document.body.innerHTML = '';
+  });
+});
+
 describe('watchNetwork', () => {
   it('counts image, CSS and fetch loads but not beacons or other pings', () => {
     let notify: ((list: { getEntries(): unknown[] }) => void) | null = null;
