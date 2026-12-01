@@ -4,7 +4,7 @@ import type { User } from '@supabase/supabase-js';
 import { createAccount, toAccountUser, type AccountClient, type AccountState } from '../src/cloud/account';
 import { readCloudConfig, type CloudConfig } from '../src/cloud/config';
 import { createPendingSignIn, exchangeCode, parseCallbackUrl, s256, SIGN_IN_TIMEOUT_MS, signInPageUrl, SignInError } from '../src/cloud/handoff';
-import { createVault, VAULT_PREFIX, type KeyStore } from '../src/cloud/vault';
+import { createVault, durableBacking, VAULT_PREFIX, type KeyStore } from '../src/cloud/vault';
 
 const CONFIG: CloudConfig = { url: 'https://abcdefgh.supabase.co', publishableKey: 'sb_publishable_test', siteUrl: 'https://markup.here' };
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -155,7 +155,8 @@ describe('vault', () => {
     expect(await vault.getItem('b')).toBeNull();
     expect(storage.map.has(`${VAULT_PREFIX}b`)).toBe(false);
     storage.map.set(slot, `${format}.${iv}.${data!.slice(0, -2)}AA`);
-    expect(await vault.getItem('a')).toBeNull();
+    // A fresh run reads the disk; the run that wrote it keeps its own newest value in memory.
+    expect(await createVault(keys, storage).getItem('a')).toBeNull();
     expect(storage.map.has(slot)).toBe(false);
   });
 
@@ -179,7 +180,7 @@ describe('vault', () => {
     const storage = memoryStorage();
     const warn = vi.fn();
     const keys: KeyStore = { get: async () => null, set: async () => Promise.reject(new Error('no secret service')) };
-    const vault = createVault(keys, storage, warn);
+    const vault = createVault(keys, storage, { warn, retryDelays: [] });
     await vault.setItem('a', 'value');
     expect(storage.map.size).toBe(0);
     expect(await vault.getItem('a')).toBe('value');
@@ -193,8 +194,80 @@ describe('vault', () => {
     const { keys } = memoryKeys();
     await createVault(keys, storage).setItem('a', 'value');
     const locked: KeyStore = { get: async () => Promise.reject(new Error('locked')), set: keys.set };
-    expect(await createVault(locked, storage, () => undefined).getItem('a')).toBeNull();
+    expect(await createVault(locked, storage, { warn: () => undefined, retryDelays: [] }).getItem('a')).toBeNull();
     expect(storage.map.has(`${VAULT_PREFIX}a`)).toBe(true);
+  });
+
+  it('retries a keychain that fails for a moment, instead of signing out', async () => {
+    const storage = memoryStorage();
+    const { keys } = memoryKeys();
+    await createVault(keys, storage).setItem('markup.session', 'session');
+    let failures = 2;
+    const flaky: KeyStore = {
+      get: vi.fn(async () => {
+        if (failures-- > 0) throw new Error('busy');
+        return keys.get();
+      }),
+      set: keys.set,
+    };
+    expect(await createVault(flaky, storage, { retryDelays: [0, 0, 0] }).getItem('markup.session')).toBe('session');
+    expect(flaky.get).toHaveBeenCalledTimes(3);
+  });
+
+  it('saves to disk on the next write once the credential store answers again', async () => {
+    const storage = memoryStorage();
+    const { keys } = memoryKeys();
+    let down = true;
+    const store: KeyStore = { get: async () => (down ? Promise.reject(new Error('locked')) : keys.get()), set: keys.set };
+    const vault = createVault(store, storage, { warn: () => undefined, retryDelays: [] });
+    await vault.setItem('markup.session', 'first');
+    expect(storage.map.size).toBe(0);
+    down = false;
+    await vault.setItem('markup.session', 'refreshed');
+    expect(await createVault(keys, storage).getItem('markup.session')).toBe('refreshed');
+  });
+
+  it('never lets an older write land after a newer one', async () => {
+    const storage = memoryStorage();
+    const { keys } = memoryKeys();
+    const vault = createVault(keys, storage);
+    await Promise.all(['t1', 't2', 't3', 't4'].map((v) => vault.setItem('markup.session', v)));
+    expect(await createVault(keys, storage).getItem('markup.session')).toBe('t4');
+  });
+
+  it('does not bring back a value removed while it was being read', async () => {
+    const storage = memoryStorage();
+    const { keys } = memoryKeys();
+    await createVault(keys, storage).setItem('a', 'old');
+    const vault = createVault(keys, storage);
+    const reading = vault.getItem('a');
+    await vault.removeItem('a');
+    expect(await reading).toBeNull();
+    expect(await vault.getItem('a')).toBeNull();
+  });
+});
+
+describe('durableBacking', () => {
+  it('reads the file first and falls back to localStorage for sessions saved before files', async () => {
+    const files = memoryStorage();
+    const local = memoryStorage();
+    local.map.set('s', 'v1.old.copy');
+    const backing = durableBacking(files, local);
+    expect(await backing.getItem('s')).toBe('v1.old.copy');
+    await backing.setItem('s', 'v1.new.copy');
+    expect(files.map.get('s')).toBe('v1.new.copy');
+    expect(local.map.get('s')).toBe('v1.new.copy');
+    files.map.set('s', 'v1.file.wins');
+    expect(await backing.getItem('s')).toBe('v1.file.wins');
+    await backing.removeItem('s');
+    expect(files.map.size + local.map.size).toBe(0);
+  });
+
+  it('still reads localStorage when the file store fails', async () => {
+    const local = memoryStorage();
+    local.map.set('s', 'v1.a.b');
+    const broken = { getItem: async () => Promise.reject(new Error('io')), setItem: async () => undefined, removeItem: async () => undefined };
+    expect(await durableBacking(broken, local, () => undefined).getItem('s')).toBe('v1.a.b');
   });
 });
 

@@ -1,12 +1,14 @@
 /**
  * Where the desktop app keeps its account session: a supabase-js storage whose values are
- * AES-256-GCM encrypted. The ciphertext sits in the webview's localStorage; the key sits in the OS
+ * AES-256-GCM encrypted. The ciphertext sits in an fsync'd file per name (desktop) with a copy in
+ * localStorage (see durableBacking); the key sits in the OS
  * credential store (see src-tauri/src/vault.rs), so a copied profile folder or a stray backup holds
  * nothing usable. Each value is bound to its storage name, so ciphertexts cannot be swapped around.
  *
  * The credential store is only touched when there is something to protect: never at startup for
  * someone who has not signed in (on Linux that could raise an unlock prompt for nothing). If it is
- * unavailable, the session lives in memory for this run only and the user signs in again next time.
+ * unavailable, the session lives in memory and every later write tries the store again; reads retry
+ * a few times first, because the store can fail for a moment right after boot or resume.
  */
 
 /** The 32-byte key, as unpadded base64url, in the OS credential store. */
@@ -22,7 +24,54 @@ export interface AsyncStorage {
   removeItem(name: string): Promise<void>;
 }
 
-type Backing = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+/** Where ciphertexts live: localStorage (sync) or the desktop's fsync'd files (async). */
+export interface Backing {
+  getItem(name: string): string | null | Promise<string | null>;
+  setItem(name: string, value: string): void | Promise<void>;
+  removeItem(name: string): void | Promise<void>;
+}
+
+/**
+ * Files first, localStorage as the fallback and for sessions saved before files existed.
+ * WebView2 flushes localStorage lazily, so a refresh just before quitting could be lost there; the
+ * next launch then sent a rotated refresh token and Supabase revoked the whole session.
+ */
+export function durableBacking(files: Backing, local: Backing, warn: (message: string) => void = console.warn): Backing {
+  return {
+    async getItem(name) {
+      try {
+        const value = await files.getItem(name);
+        if (value) return value;
+      } catch (err) {
+        warn(`Could not read the saved session file: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return local.getItem(name);
+    },
+    async setItem(name, value) {
+      // localStorage too, so a broken file store never loses more than the newest write.
+      local.setItem(name, value);
+      await files.setItem(name, value);
+    },
+    async removeItem(name) {
+      local.removeItem(name);
+      await files.removeItem(name);
+    },
+  };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Windows Credential Manager and the Secret Service sometimes fail right after boot or resume. */
+async function withRetry<T>(run: () => Promise<T>, delays: readonly number[]): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (attempt >= delays.length) throw err;
+      await sleep(delays[attempt]!);
+    }
+  }
+}
 
 export const VAULT_PREFIX = 'markup:vault:';
 const FORMAT = 'v1';
@@ -48,22 +97,35 @@ async function importKey(raw: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
-export function createVault(keys: KeyStore, backing: Backing, warn: (message: string) => void = console.warn): AsyncStorage {
+export interface VaultOptions {
+  warn?: (message: string) => void;
+  /** Waits between keychain retries; tests pass []. */
+  retryDelays?: readonly number[];
+}
+
+export function createVault(keys: KeyStore, backing: Backing, options: VaultOptions | ((message: string) => void) = {}): AsyncStorage {
+  const { warn = console.warn, retryDelays = [150, 500, 1500] } = typeof options === 'function' ? { warn: options } : options;
+  /** The newest plaintext per name this run: reads never go back to an older copy on disk. */
   const memory = new Map<string, string>();
-  /** Set once the credential store failed: from then on, memory only for this run. */
-  let unavailable = false;
+  /** Writes per name run one after another, so an older value can never land after a newer one. */
+  const queues = new Map<string, Promise<void>>();
+  /** Bumped on every set/remove, so a slow read never caches a value that was replaced meanwhile. */
+  const versions = new Map<string, number>();
+  const bump = (name: string) => versions.set(name, (versions.get(name) ?? 0) + 1);
   let key: CryptoKey | null = null;
   let creating: Promise<CryptoKey> | null = null;
+  let warned = false;
 
-  const fallBack = (err: unknown) => {
-    if (!unavailable) warn(`Account session kept in memory only: ${err instanceof Error ? err.message : String(err)}`);
-    unavailable = true;
+  const warnOnce = (err: unknown) => {
+    if (warned) return;
+    warned = true;
+    warn(`Account session kept in memory until the credential store answers: ${err instanceof Error ? err.message : String(err)}`);
   };
 
-  /** The existing key, without creating one. */
+  /** The existing key, without creating one. Throws when the store fails (after retries). */
   async function existingKey(): Promise<CryptoKey | null> {
     if (key) return key;
-    const raw = await keys.get();
+    const raw = await withRetry(() => keys.get(), retryDelays);
     if (!raw) return null;
     key = await importKey(raw);
     return key;
@@ -76,7 +138,7 @@ export function createVault(keys: KeyStore, backing: Backing, warn: (message: st
       const found = await existingKey();
       if (found) return found;
       const raw = toBase64url(crypto.getRandomValues(new Uint8Array(32)));
-      await keys.set(raw);
+      await withRetry(() => keys.set(raw), retryDelays);
       key = await importKey(raw);
       return key;
     })().finally(() => {
@@ -87,21 +149,45 @@ export function createVault(keys: KeyStore, backing: Backing, warn: (message: st
 
   const slot = (name: string) => VAULT_PREFIX + name;
 
+  function enqueue(name: string, run: () => Promise<void>): Promise<void> {
+    const next = (queues.get(name) ?? Promise.resolve()).then(run, run);
+    queues.set(name, next.catch(() => undefined));
+    return next;
+  }
+
+  async function persist(name: string, value: string) {
+    let cryptoKey: CryptoKey;
+    try {
+      cryptoKey = await keyForWriting();
+    } catch (err) {
+      // Not fatal and not for the whole run: the next write (the hourly token refresh) tries again.
+      warnOnce(err);
+      return;
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(name) }, cryptoKey, encoder.encode(value));
+    // A newer write for this name replaced the value while encrypting: let that one land instead.
+    if (memory.get(name) !== value) return;
+    await backing.setItem(slot(name), `${FORMAT}.${toBase64url(iv)}.${toBase64url(new Uint8Array(data))}`);
+  }
+
   return {
     async getItem(name) {
-      if (unavailable) return memory.get(name) ?? null;
-      const stored = backing.getItem(slot(name));
+      const cached = memory.get(name);
+      if (cached !== undefined) return cached;
+      const version = versions.get(name) ?? 0;
+      const stored = await backing.getItem(slot(name));
       if (!stored) return null;
       let cryptoKey: CryptoKey | null;
       try {
         cryptoKey = await existingKey();
       } catch (err) {
-        // Locked or missing credential store: keep the ciphertext for a later run, sign in fresh now.
-        fallBack(err);
+        // Locked or missing credential store: keep the ciphertext for a later read, report no session now.
+        warnOnce(err);
         return null;
       }
       if (!cryptoKey) {
-        backing.removeItem(slot(name));
+        await backing.removeItem(slot(name));
         return null;
       }
       try {
@@ -112,35 +198,29 @@ export function createVault(keys: KeyStore, backing: Backing, warn: (message: st
           cryptoKey,
           fromBase64url(data),
         );
-        return new TextDecoder().decode(plain);
+        const value = new TextDecoder().decode(plain);
+        if ((versions.get(name) ?? 0) !== version) return memory.get(name) ?? null;
+        memory.set(name, value);
+        return value;
       } catch {
         // Tampered with, or written under another key: unusable, so it goes.
-        backing.removeItem(slot(name));
+        await backing.removeItem(slot(name));
         return null;
       }
     },
 
-    async setItem(name, value) {
-      if (unavailable) {
-        memory.set(name, value);
-        return;
-      }
-      let cryptoKey: CryptoKey;
-      try {
-        cryptoKey = await keyForWriting();
-      } catch (err) {
-        fallBack(err);
-        memory.set(name, value);
-        return;
-      }
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(name) }, cryptoKey, encoder.encode(value));
-      backing.setItem(slot(name), `${FORMAT}.${toBase64url(iv)}.${toBase64url(new Uint8Array(data))}`);
+    setItem(name, value) {
+      memory.set(name, value);
+      bump(name);
+      return enqueue(name, () => persist(name, value));
     },
 
-    async removeItem(name) {
+    removeItem(name) {
       memory.delete(name);
-      backing.removeItem(slot(name));
+      bump(name);
+      return enqueue(name, async () => {
+        await backing.removeItem(slot(name));
+      });
     },
   };
 }

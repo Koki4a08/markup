@@ -4,7 +4,7 @@ import { inTauri } from '../export/clipboard';
 import { readCloudConfig, type CloudConfig } from './config';
 import { createPendingSignIn, exchangeCode, parseCallbackUrl, signInPageUrl, SignInError, type PendingSignIn } from './handoff';
 import type { UsageRow } from './usage';
-import { createVault, type KeyStore } from './vault';
+import { createVault, durableBacking, VAULT_PREFIX, type Backing, type KeyStore } from './vault';
 
 /**
  * The account the desktop app is signed in to. Optional by design: nothing in the editor waits on
@@ -276,6 +276,18 @@ export function tauriKeyStore(invoke: <T>(cmd: string, args?: Record<string, unk
   };
 }
 
+/** Encrypted session blobs as fsync'd files, through vault_blob_* in src-tauri/src/vault.rs. */
+export function tauriBlobStore(invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>): Backing {
+  return {
+    getItem: (name) => invoke<string | null>('vault_blob_get', { name: blobName(name) }),
+    setItem: (name, value) => invoke<void>('vault_blob_set', { name: blobName(name), value }),
+    removeItem: (name) => invoke<void>('vault_blob_remove', { name: blobName(name) }),
+  };
+}
+
+/** The vault prefixes names with "markup:vault:"; files take the bare storage name. */
+const blobName = (slot: string) => (slot.startsWith(VAULT_PREFIX) ? slot.slice(VAULT_PREFIX.length) : slot);
+
 let shared: Account | null = null;
 const sharedListeners = new Set<() => void>();
 let unrelay: (() => void) | undefined;
@@ -331,7 +343,7 @@ async function boot(): Promise<void> {
   ]);
   const supabase = createClient(config.url, config.publishableKey, {
     auth: {
-      storage: createVault(tauriKeyStore(invoke), localStorage),
+      storage: createVault(tauriKeyStore(invoke), durableBacking(tauriBlobStore(invoke), localStorage)),
       storageKey: 'markup.session',
       persistSession: true,
       autoRefreshToken: true,

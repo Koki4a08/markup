@@ -45,7 +45,7 @@ pub fn run() {
   });
 
   builder
-    .invoke_handler(tauri::generate_handler![show_system_menu, capture_window, vault::vault_key_get, vault::vault_key_set, vault::vault_key_delete])
+    .invoke_handler(tauri::generate_handler![show_system_menu, capture_window, vault::vault_key_get, vault::vault_key_set, vault::vault_key_delete, vault::vault_blob_get, vault::vault_blob_set, vault::vault_blob_remove])
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_fs::init())
     .plugin(tauri_plugin_shell::init())
