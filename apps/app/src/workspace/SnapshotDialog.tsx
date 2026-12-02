@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { isMacPlatform } from '../commands/keyboard';
+import { withNativeHtml } from '../clipboard/paste';
 import { icons } from '../panels/icons';
 
 export function SnapshotDialog({ onImport }: { onImport(html: string): Promise<void> }) {
@@ -36,7 +37,8 @@ export function SnapshotDialog({ onImport }: { onImport(html: string): Promise<v
       <dialog ref={dialog} className="snapshot-dialog" aria-label="Snapshot a website" onClose={() => trigger.current?.focus()}
         onPaste={(event) => {
           event.preventDefault();
-          void paste(event.clipboardData.getData('text/html'));
+          const html = event.clipboardData.getData('text/html');
+          void withNativeHtml({ html }).then((data) => paste(data.html ?? html));
         }}
         onCancel={(event) => { if (busy) event.preventDefault(); }}
         onClick={(event) => { if (event.target === event.currentTarget && !busy) dialog.current?.close(); }}>

@@ -45,7 +45,7 @@ pub fn run() {
   });
 
   builder
-    .invoke_handler(tauri::generate_handler![show_system_menu, capture_window, vault::vault_key_get, vault::vault_key_set, vault::vault_key_delete, vault::vault_blob_get, vault::vault_blob_set, vault::vault_blob_remove])
+    .invoke_handler(tauri::generate_handler![show_system_menu, capture_window, read_clipboard_html, vault::vault_key_get, vault::vault_key_set, vault::vault_key_delete, vault::vault_blob_get, vault::vault_blob_set, vault::vault_blob_remove])
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_fs::init())
     .plugin(tauri_plugin_shell::init())
@@ -263,6 +263,20 @@ fn show_system_menu(window: tauri::WebviewWindow, at_cursor: bool) {
   }
   #[cfg(not(windows))]
   let _ = (window, at_cursor);
+}
+
+/// The HTML on the system clipboard as the copying app wrote it. On macOS, WKWebView sanitises
+/// HTML pasted from another app (a paste event's `text/html` is re-serialised from a render of it),
+/// which strips a Markup snapshot down to loose text; the editor reads the original from here.
+/// `None` where there is no HTML, or on platforms whose webview passes it through untouched.
+#[tauri::command]
+fn read_clipboard_html() -> Option<String> {
+  #[cfg(target_os = "macos")]
+  {
+    arboard::Clipboard::new().ok()?.get().html().ok().filter(|html| !html.is_empty())
+  }
+  #[cfg(not(target_os = "macos"))]
+  None
 }
 
 /// The window's client area as it is on screen right now, for the colour picker's eyedropper:

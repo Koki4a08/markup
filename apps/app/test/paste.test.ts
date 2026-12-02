@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fontFaces, keyframeRules, MarkupDoc, type Actor } from '@markup/doc';
-import { pasteIntoDoc } from '../src/clipboard/paste';
+import { pasteIntoDoc, withNativeHtml } from '../src/clipboard/paste';
 
 const human: Actor = { id: 'u1', kind: 'human', name: 'KG' };
 const center = { x: 1000, y: 500 };
@@ -236,5 +236,35 @@ describe('paste', () => {
     const [, child] = allNodes(doc, ids[0]!);
     expect(child!.styles.marginTop).toBeUndefined();
     expect(child!.styles.display).toBeUndefined();
+  });
+});
+
+describe('pasteboard HTML on macOS', () => {
+  const snapshot = '<div data-markup-snapshot="1" style="width:400px;height:300px"><p>Hello</p></div>';
+  const plain = 'Example\nhttps://example.com';
+
+  it('swaps a sanitised paste for the original snapshot HTML', async () => {
+    const data = await withNativeHtml({ html: '<span>Hello</span>', text: plain, files: [] }, async () => snapshot);
+    expect(data.html).toBe(snapshot);
+    const { doc, rootId } = setup();
+    const ids = await pasteIntoDoc(doc, human, data, target(rootId));
+    expect(doc.requireNode(ids[0]!).name).not.toBe('Pasted');
+    expect(allNodes(doc, ids[0]!).some((n) => n.type === 'text' && n.text?.includes('example.com'))).toBe(false);
+  });
+
+  it('fills in HTML the webview dropped entirely', async () => {
+    expect((await withNativeHtml({ html: '', text: plain }, async () => snapshot)).html).toBe(snapshot);
+  });
+
+  it('leaves Markup payloads, files and ordinary HTML alone', async () => {
+    const read = vi.fn(async () => snapshot);
+    const kept = { html: snapshot, text: plain };
+    expect(await withNativeHtml(kept, read)).toBe(kept);
+    expect(read).not.toHaveBeenCalled();
+    const file = { files: [new File(['x'], 'a.png', { type: 'image/png' })] };
+    expect(await withNativeHtml(file, read)).toBe(file);
+    const other = { html: '<b>hi</b>', text: 'hi' };
+    expect((await withNativeHtml(other, async () => '<b>hi</b>')).html).toBe('<b>hi</b>');
+    expect((await withNativeHtml(other, async () => { throw new Error('no'); })).html).toBe('<b>hi</b>');
   });
 });

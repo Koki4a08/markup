@@ -3,6 +3,8 @@ import { addFontFaces, addKeyframes, parseHtml, type Actor, type MarkupDoc, type
 import type { Point } from '../canvas/viewport';
 import { DEFS_ATTR, NODES_ATTR, NODES_MARKER } from './nodes';
 import { allowSmil, SMIL_ATTRS, SMIL_TAGS } from '../canvas/smil';
+import { inTauri } from '../export/clipboard';
+import { isMacPlatform } from '../commands/keyboard';
 
 export interface PasteData {
   html?: string;
@@ -323,6 +325,27 @@ export async function pasteIntoDoc(doc: MarkupDoc, actor: Actor, data: PasteData
   return doc.batch(actor, summary(specs.length), () => doc.insertNodes(actor, target.rootId, [artboard]));
 }
 
+const isMarkupHtml = (html: string | undefined) =>
+  !!html && (html.includes(SNAPSHOT_ATTR) || html.includes(SNAPSHOT_MARKER) || html.includes(NODES_ATTR) || html.includes(NODES_MARKER));
+
+/** The desktop shell's copy of the clipboard's HTML, exactly as the copying app wrote it (macOS only). */
+async function readNativeHtml(): Promise<string | null> {
+  if (!inTauri() || !isMacPlatform()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string | null>('read_clipboard_html');
+}
+
+/**
+ * WKWebView (the macOS desktop app) gives pages a sanitised re-render of HTML pasted from another app, which
+ * reduces a Markup Snapshot to loose text or nothing, so the paste fell back to the plain "title + URL" text.
+ * When the webview's HTML carries no Markup payload, the pasteboard's original HTML is used if it does.
+ */
+export async function withNativeHtml(data: PasteData, read: () => Promise<string | null> = readNativeHtml): Promise<PasteData> {
+  if (data.files?.length || isMarkupHtml(data.html)) return data;
+  const html = await read().catch(() => null);
+  return html && isMarkupHtml(html) ? { ...data, html } : data;
+}
+
 /** Reads the system clipboard (⇧⌘V, ⇧⌘R). Throws a readable error when access is denied. */
 export async function readClipboard(): Promise<PasteData> {
   let items: ClipboardItems;
@@ -340,5 +363,5 @@ export async function readClipboard(): Promise<PasteData> {
       else if (type.startsWith('image/')) data.files!.push(new File([blob], `Pasted image.${type.split('/')[1]}`, { type }));
     }
   }
-  return data;
+  return withNativeHtml(data);
 }

@@ -39,6 +39,11 @@ tauri-plugin-process = "2"
 # markup://auth/callback: the website hands the sign-in back to the app.
 tauri-plugin-deep-link = "2"
 
+# WKWebView hands pages a sanitised copy of HTML pasted from another app, which drops a Markup
+# snapshot's structure; the editor reads the pasteboard's own HTML through this instead.
+[target.'cfg(target_os = "macos")'.dependencies]
+arboard = { version = "3.7", default-features = false }
+
 [target."cfg(windows)".dependencies]
 webview2-com = "0.39"
 windows-core = "0.62"

@@ -24,7 +24,7 @@ import { useDoc } from '../store/DocProvider';
 import { usePages } from '../store/hooks';
 import { CopyMenu, type CopyMenuState } from '../export/CopyMenu';
 import { sanitizeText } from '../canvas/NodeView';
-import { pasteIntoDoc } from '../clipboard/paste';
+import { pasteIntoDoc, withNativeHtml } from '../clipboard/paste';
 import type { ContentMatch } from '../workspace/searchContents';
 import { useWorkspace } from '../workspace/WorkspaceProvider';
 import { reduceMotion } from '../ui/preferences';
@@ -303,7 +303,7 @@ function EditorShell({ view, titleActions, searchTarget, onSearchRevealed, onSet
       const data = { html: e.clipboardData.getData('text/html'), text: e.clipboardData.getData('text/plain'), files: Array.from(e.clipboardData.files) };
       if (!data.html && !data.text && !data.files.length) return;
       e.preventDefault();
-      pasteIntoDoc(doc, actor, data, { selection: selection.get(), rootId, viewportCenter: viewportCenter() }).then(
+      withNativeHtml(data).then((data) => pasteIntoDoc(doc, actor, data, { selection: selection.get(), rootId, viewportCenter: viewportCenter() })).then(
         (ids) => ids.length && selection.set(ids),
         (err: unknown) => setToast(err instanceof Error ? err.message : `Could not paste: ${String(err)}`),
       );
